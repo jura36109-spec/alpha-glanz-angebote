@@ -307,6 +307,36 @@ function pdfTabellenkopf(doc, y) {
   return y + 8;
 }
 
+// ---------------------------------------------------------- QR zum Bezahlen (SEPA / GiroCode)
+function epcQrText(d, betrag) {
+  var F = S.firma;
+  var iban = String(F.iban || '').replace(/\s+/g, '').toUpperCase();
+  if (!iban) return '';
+  var name = String(F.name || '').slice(0, 70);
+  var zweck = ('Rechnung ' + (d.nummer || '')).trim().slice(0, 140);
+  var summe = 'EUR' + (Math.round(Number(betrag) * 100) / 100).toFixed(2);
+  // EPC069-12 v2: BCD, Version, Zeichensatz (1=UTF-8), SCT, BIC(leer), Name, IBAN, Betrag, Zweck(leer), Verwendungszweck
+  return ['BCD', '002', '1', 'SCT', '', name, iban, summe, '', zweck].join('\n');
+}
+
+function qrInPdf(doc, text, x, y, groesse) {
+  try {
+    qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+    var qr = qrcode(0, 'M');
+    qr.addData(text, 'Byte');
+    qr.make();
+    var n = qr.getModuleCount();
+    var m = groesse / n;
+    doc.balken(x - 4 * m, y - 4 * m, groesse + 8 * m, groesse + 8 * m, [1, 1, 1]);   // Ruhezone
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) doc.balken(x + c * m, y + r * m, m + 0.02, m + 0.02, [0, 0, 0]);
+      }
+    }
+    return n;
+  } catch (e) { return 0; }
+}
+
 function pdfBauen(art, d) {
   var doc = new PdfDoc();
   var F = S.firma;
@@ -420,6 +450,22 @@ function pdfBauen(art, d) {
   y += 6;
   doc.text(20, y, 'Mit freundlichen Grüßen', { size: 9.5 }); y += 5;
   doc.text(20, y, F.name, { size: 9.5 });
+  y += 12;
+
+  // --- QR-Code zum Bezahlen (nur Rechnung)
+  if (!angebot && su.brutto > 0 && F.iban) {
+    var qtext = epcQrText(d, su.brutto);
+    if (qtext) {
+      var qs = 34;
+      if (y + qs + 14 > 268) { doc.neueSeite(); y = 25; }
+      doc.text(20, y, 'Mit dem QR-Code bezahlen', { size: 9.5, fett: true });
+      y += 4.6;
+      doc.text(20, y, 'Banking-App öffnen, QR scannen – Betrag und Verwendungszweck stehen drin.', { size: 8, farbe: grau });
+      y += 7;
+      qrInPdf(doc, qtext, 20, y, qs);
+      y += qs + 8;
+    }
+  }
 
   // --- AGB (nur wenn angehakt und Text da)
   if (angebot && S.agb && S.agb.an && S.agb.text) {
@@ -1116,6 +1162,7 @@ window.__ag = {
   summe: summeRechnen,
   marge: margeBerechnen,
   positionText: positionText,
+  epcQrText: epcQrText,
   sicherungErstellen: sicherungErstellen,
   sicherungEinlesen: sicherungEinlesen
 };
