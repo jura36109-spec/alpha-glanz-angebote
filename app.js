@@ -21,6 +21,8 @@ function frisch() {
     zustand: { leicht: 0.8, normal: 1.0, stark: 1.3 },
     zahlungsziel: 14,
     gueltig: 30,
+    rabattVorschlaege: '5, 10, 15',
+    agb: { text: '', an: false },
     objekte: [], angebote: [], rechnungen: [],
     zaehler: { angebot: {}, rechnung: {} }
   };
@@ -35,6 +37,8 @@ try { S = JSON.parse(localStorage.getItem(KEY) || 'null') || frisch(); } catch (
   for (k in d.satz) if (S.satz[k] === undefined) S.satz[k] = d.satz[k];
   for (k in d.faktoren) if (S.faktoren[k] === undefined) S.faktoren[k] = d.faktoren[k];
   for (k in d.zustand) if (S.zustand[k] === undefined) S.zustand[k] = d.zustand[k];
+  if (!S.agb) S.agb = { text: '', an: false };
+  if (S.agb.an === undefined) S.agb.an = false;
 })();
 
 function speichern() {
@@ -122,28 +126,35 @@ function einsatzMinuten(dienst, flaeche, frequenz, zustand, pers) {
   return proEinsatz * 60 / Math.max(1, Number(pers) || 1);
 }
 
-function margeBerechnen(positionen) {
+function margeBerechnen(positionen, rabattProzent) {
   var h = 0, umsatz = 0, personal = 0;
   (positionen || []).forEach(function (p) {
     h += Number(p.stunden) || 0;
     umsatz += Number(p.preis) || 0;
     personal += (Number(p.stunden) || 0) * (Number(S.satz.lohn) || 0);
   });
+  var rabatt = umsatz * (Number(rabattProzent) || 0) / 100;
+  var netto = umsatz - rabatt;
   var neben = personal * (Number(S.satz.neben) || 0) / 100;
   var kosten = personal + neben;
-  var bleibt = umsatz - kosten;
+  var bleibt = netto - kosten;
   return {
-    stunden: h, umsatz: umsatz, personal: personal, neben: neben,
+    stunden: h, umsatz: netto, rabatt: rabatt, personal: personal, neben: neben,
     kosten: kosten, bleibt: bleibt,
+    prozent: netto > 0 ? bleibt / netto * 100 : 0,
+    anteilPersonal: netto > 0 ? personal / netto * 100 : 0,
+    anteilNeben: netto > 0 ? neben / netto * 100 : 0,
     proStunde: h > 0 ? bleibt / h : 0
   };
 }
 
-function summeRechnen(positionen, klein) {
+function summeRechnen(positionen, klein, rabattProzent) {
   var netto = 0;
   (positionen || []).forEach(function (p) { netto += Number(p.preis) || 0; });
-  var mwst = klein ? 0 : netto * 0.19;
-  return { netto: netto, mwst: mwst, brutto: netto + mwst };
+  var rabatt = netto * (Number(rabattProzent) || 0) / 100;
+  var nachRabatt = netto - rabatt;
+  var mwst = klein ? 0 : nachRabatt * 0.19;
+  return { netto: netto, rabatt: rabatt, nachRabatt: nachRabatt, mwst: mwst, brutto: nachRabatt + mwst };
 }
 
 function neueNummer(art) {
@@ -374,7 +385,7 @@ function pdfBauen(art, d) {
   }
 
   // --- Summen
-  var su = summeRechnen(pos, klein);
+  var su = summeRechnen(pos, klein, d.rabatt && d.rabatt.prozent);
   if (y > 235) { doc.neueSeite(); y = 25; }
   y += 4;
   doc.linie(118, y, 190, y, { dicke: 0.4, farbe: [0.65, 0.65, 0.65] });
@@ -382,6 +393,12 @@ function pdfBauen(art, d) {
   doc.text(118, y, 'Zwischensumme netto', { size: 9 });
   doc.text(190, y, euroZahl(su.netto), { size: 9, align: 'right' });
   y += 5;
+  if (su.rabatt > 0) {
+    var rtxt = 'Rabatt ' + zahlDE(d.rabatt.prozent, 0) + ' %' + (d.rabatt.text ? ' (' + d.rabatt.text + ')' : '');
+    doc.text(118, y, rtxt, { size: 9 });
+    doc.text(190, y, '− ' + euroZahl(su.rabatt), { size: 9, align: 'right' });
+    y += 5;
+  }
   if (!klein) {
     doc.text(118, y, 'Umsatzsteuer 19 %', { size: 9 });
     doc.text(190, y, euroZahl(su.mwst), { size: 9, align: 'right' });
@@ -403,6 +420,24 @@ function pdfBauen(art, d) {
   y += 6;
   doc.text(20, y, 'Mit freundlichen Grüßen', { size: 9.5 }); y += 5;
   doc.text(20, y, F.name, { size: 9.5 });
+
+  // --- AGB (nur wenn angehakt und Text da)
+  if (angebot && S.agb && S.agb.an && S.agb.text) {
+    doc.neueSeite();
+    var ay = 25;
+    doc.text(20, ay, 'Allgemeine Geschäftsbedingungen', { size: 13, fett: true });
+    ay += 10;
+    var absaetze = String(S.agb.text).split(/\r?\n/);
+    for (var ia = 0; ia < absaetze.length; ia++) {
+      var zz = pdfUmbruch(absaetze[ia], 170, 9, false);
+      for (var iz = 0; iz < zz.length; iz++) {
+        if (ay > 268) { doc.neueSeite(); ay = 25; }
+        doc.text(20, ay, zz[iz], { size: 9 });
+        ay += 4.2;
+      }
+      ay += 2;
+    }
+  }
 
   // --- Fusszeile auf jeder Seite
   for (var s = 0; s < doc.seiten.length; s++) {
@@ -441,6 +476,7 @@ function leisteSetzen(aktiv) {
     ['#/', '▤', 'Angebote', 'angebote'],
     ['#/rechnungen', '▦', 'Rechnungen', 'rechnungen'],
     ['#/objekte', '⌂', 'Objekte', 'objekte'],
+    ['#/agb', '§', 'AGB', 'agb'],
     ['#/einstellungen', '⚙', 'Einstellungen', 'einstellungen']
   ];
   document.getElementById('leiste').innerHTML = p.map(function (x) {
@@ -691,8 +727,9 @@ function viewLeistungen(objektId) {
     });
     document.getElementById('netto').textContent = euro(netto);
     var bleibt = netto - personal * (1 + (Number(S.satz.neben) || 0) / 100);
+    var pz = netto > 0 ? Math.round(bleibt / netto * 100) : 0;
     document.getElementById('margezeile').textContent = std > 0
-      ? ('Bleibt pro Stunde: ' + euro(std > 0 ? bleibt / std : 0) + ' · ' + zahlDE(std, 1) + ' Std.')
+      ? ('Bleibt pro Stunde: ' + euro(std > 0 ? bleibt / std : 0) + ' (' + pz + ' %) · ' + zahlDE(std, 1) + ' Std.')
       : 'Leistung anklicken, dann rechnet die App.';
   }
 
@@ -728,7 +765,8 @@ function viewLeistungen(objektId) {
       gueltigBis: plusTage(isoHeute(), S.gueltig || 30),
       objektId: o.id,
       kunde: { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort },
-      positionen: positionen
+      positionen: positionen,
+      rabatt: { prozent: 0, text: '' }
     };
     S.angebote.unshift(a);
     speichern();
@@ -746,22 +784,59 @@ function positionsHtml(pos) {
   }).join('');
 }
 
-function margeHtml(pos) {
-  var m = margeBerechnen(pos);
+function margeHtml(pos, rabattProzent) {
+  var m = margeBerechnen(pos, rabattProzent);
+  var pz = function (v) { return '<span class="pz">(' + zahlDE(v, 0) + ' %)</span>'; };
   return '<div class="marge"><div class="k">Bleibt pro Stunde</div>' +
-    '<div class="v">' + euro(m.proStunde) + '</div>' +
+    '<div class="v">' + euro(m.proStunde) + ' ' + pz(m.prozent) + '</div>' +
     '<div class="z"><span>Umsatz</span><b>' + euro(m.umsatz) + '</b></div>' +
-    '<div class="z"><span>Personal</span><b>' + euro(m.personal) + '</b></div>' +
-    '<div class="z"><span>Material, Fahrt, Verwaltung</span><b>' + euro(m.neben) + '</b></div>' +
-    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + '</b></div></div>';
+    '<div class="z"><span>Personal</span><b>' + euro(m.personal) + ' ' + pz(m.anteilPersonal) + '</b></div>' +
+    '<div class="z"><span>Material, Fahrt, Verwaltung</span><b>' + euro(m.neben) + ' ' + pz(m.anteilNeben) + '</b></div>' +
+    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div></div>';
 }
 
-function summenHtml(pos) {
-  var su = summeRechnen(pos, S.firma.kleinunternehmer);
+function summenHtml(pos, rabatt) {
+  var rp = Number(rabatt && rabatt.prozent) || 0;
+  var su = summeRechnen(pos, S.firma.kleinunternehmer, rp);
   var h = '<div class="karte"><div class="summe"><span>Zwischensumme netto</span><span>' + euro(su.netto) + '</span></div>';
+  if (rp > 0) h += '<div class="summe"><span>Rabatt ' + zahlDE(rp, 0) + ' %' + (rabatt && rabatt.text ? ' · ' + E(rabatt.text) : '') + '</span><span>− ' + euro(su.rabatt) + '</span></div>';
   if (!S.firma.kleinunternehmer) h += '<div class="summe"><span>Umsatzsteuer 19 %</span><span>' + euro(su.mwst) + '</span></div>';
   h += '<div class="summe gross"><span>Gesamtbetrag</span><span>' + euro(su.brutto) + '</span></div></div>';
   return h;
+}
+
+function rabattHtml(a) {
+  var r = a.rabatt || { prozent: 0, text: '' };
+  var vorschlaege = String(S.rabattVorschlaege || '5, 10, 15').split(',')
+    .map(function (x) { return Number(String(x).trim().replace(',', '.')); })
+    .filter(function (x) { return x > 0; });
+  return '<div class="karte"><h3>Rabatt</h3>' +
+    '<div class="reihe">' +
+      '<div class="feld"><label>Rabatt %</label><input id="rb_proz" type="number" inputmode="decimal" value="' + (Number(r.prozent) || '') + '"></div>' +
+      '<div class="feld"><label>Grund (steht auf dem Angebot)</label><input id="rb_text" value="' + E(r.text || '') + '" placeholder="z. B. Glückstag"></div>' +
+    '</div>' +
+    '<div class="reiter">' + vorschlaege.map(function (p) {
+      return '<button type="button" class="rb_v" data-p="' + p + '">' + zahlDE(p, 0) + ' %</button>';
+    }).join('') + '</div>' +
+    '<button type="button" class="knopf hell klein" id="rb_null">Kein Rabatt</button>' +
+  '</div>';
+}
+
+function rabattBinden(a) {
+  function neu(prozent, text) {
+    a.rabatt = { prozent: Number(prozent) || 0, text: text == null ? ((a.rabatt && a.rabatt.text) || '') : text };
+    if (!a.rabatt.prozent) a.rabatt = { prozent: 0, text: '' };
+    speichern();
+    viewAngebot(a.id);
+  }
+  var p = document.getElementById('rb_proz'), t = document.getElementById('rb_text');
+  if (p) p.onchange = function () { neu(p.value); };
+  if (t) t.onchange = function () { neu(p ? p.value : 0, t.value); };
+  document.querySelectorAll('.rb_v').forEach(function (b) {
+    b.onclick = function () { neu(b.getAttribute('data-p')); };
+  });
+  var n = document.getElementById('rb_null');
+  if (n) n.onclick = function () { neu(0, ''); };
 }
 
 function pdfKnopf(bytes, name) {
@@ -786,13 +861,15 @@ function viewAngebot(id) {
   var h = '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
     '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span></div>';
   h += positionsHtml(a.positionen);
-  h += summenHtml(a.positionen);
-  h += margeHtml(a.positionen);
+  h += summenHtml(a.positionen, a.rabatt);
+  h += margeHtml(a.positionen, a.rabatt && a.rabatt.prozent);
+  h += rabattHtml(a);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
   h += '<button class="knopf" id="rechnung">🧾 Rechnung daraus machen</button>';
   h += '<button class="knopf rot" id="weg">Angebot löschen</button>';
   document.getElementById('app').innerHTML = h;
+  rabattBinden(a);
 
   document.getElementById('pdf').onclick = function () {
     pdfKnopf(pdfBauen('angebot', a), 'Angebot-' + a.nummer + '.pdf');
@@ -811,7 +888,8 @@ function viewAngebot(id) {
       id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
       leistungsdatum: a.datum,
       faelligAm: plusTage(isoHeute(), S.zahlungsziel || 14),
-      angebotId: a.id, kunde: a.kunde, positionen: a.positionen
+      angebotId: a.id, kunde: a.kunde, positionen: a.positionen,
+      rabatt: a.rabatt ? { prozent: a.rabatt.prozent || 0, text: a.rabatt.text || '' } : { prozent: 0, text: '' }
     };
     S.rechnungen.unshift(r);
     speichern();
@@ -843,8 +921,8 @@ function viewRechnung(id) {
   var h = pflichtWarnung() + '<div class="karte eng"><b>' + E(r.nummer) + '</b> · ' + datumDE(r.datum) +
     '<br><span class="klein">' + E(r.kunde && r.kunde.name || '') + ' · zahlbar bis ' + datumDE(r.faelligAm) + '</span></div>';
   h += positionsHtml(r.positionen);
-  h += summenHtml(r.positionen);
-  h += margeHtml(r.positionen);
+  h += summenHtml(r.positionen, r.rabatt);
+  h += margeHtml(r.positionen, r.rabatt && r.rabatt.prozent);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
   h += '<button class="knopf rot" id="weg">Rechnung löschen</button>';
@@ -914,6 +992,11 @@ function viewEinstellungen() {
     '<div class="feld"><label>Angebot gültig (Tage)</label><input id="e_gueltig" type="number" inputmode="numeric" value="' + E(S.gueltig) + '"></div>' +
     '</div></div>';
 
+  h += '<div class="karte"><h3>Rabatte</h3>' +
+    '<p class="klein">Vorschläge für die Rabatt-Knöpfe im Angebot – mit Komma getrennt.</p>' +
+    '<div class="feld"><label>Rabatt-Vorschläge (%)</label><input id="e_rabatt" value="' + E(S.rabattVorschlaege) + '" placeholder="5, 10, 15"></div>' +
+    '</div>';
+
   h += '<div class="karte"><h3>Sicherung</h3>' +
     '<p class="klein">Alles in einer Datei: Firmendaten, Objekte, Angebote, Rechnungen, Fotos. ' +
     'Zum Aufbewahren, Weitergeben oder für ein neues Handy.</p>' +
@@ -976,10 +1059,34 @@ function viewEinstellungen() {
     document.querySelectorAll('.e_zust').forEach(function (i) { S.zustand[i.getAttribute('data-z')] = i.value; });
     S.zahlungsziel = Number(document.getElementById('e_zahl').value) || 14;
     S.gueltig = Number(document.getElementById('e_gueltig').value) || 30;
+    S.rabattVorschlaege = document.getElementById('e_rabatt').value.trim() || '5, 10, 15';
     S.eingerichtet = !!(F.name && S.satz.verrechnungssatz);
     speichern();
     alert('Gespeichert.');
     location.hash = '#/';
+  };
+}
+
+// ---------------------------------------------------------- AGB
+function viewAgb() {
+  leisteSetzen('agb');
+  kopfSetzen('AGB', 'Allgemeine Geschäftsbedingungen');
+  var A = S.agb;
+  var h = '<div class="karte"><h3>Ihre AGB</h3>' +
+    '<p class="klein">Hier den AGB-Text eintragen. Er wird dem Angebot als letzte Seite beigelegt – nur wenn das Häkchen gesetzt ist. Kein Muss.</p>' +
+    '<div class="feld"><label>AGB-Text</label><textarea id="agb_text" rows="14" placeholder="§ 1 Geltungsbereich …">' + E(A.text || '') + '</textarea></div>' +
+    '<div class="feld"><label style="text-transform:none;font-size:15px;color:var(--ink)"><input type="checkbox" id="agb_an" style="width:22px;height:22px;vertical-align:-4px"' + (A.an ? ' checked' : '') + '> AGB beim Angebot anhängen</label></div>' +
+    '<button class="knopf gruen" id="agb_speichern">Speichern</button>' +
+    '<p class="klein" id="agb_status">' + (A.an && A.text ? 'AGB werden angehängt.' : 'AGB werden nicht angehängt.') + '</p>' +
+    '</div>';
+  document.getElementById('app').innerHTML = h;
+
+  document.getElementById('agb_speichern').onclick = function () {
+    S.agb.text = document.getElementById('agb_text').value;
+    S.agb.an = document.getElementById('agb_an').checked;
+    speichern();
+    document.getElementById('agb_status').textContent = S.agb.an && S.agb.text ? 'AGB werden angehängt.' : 'AGB werden nicht angehängt.';
+    alert('Gespeichert.');
   };
 }
 
@@ -995,6 +1102,7 @@ function route() {
   if (t[0] === 'leistungen') return viewLeistungen(t[1]);
   if (t[0] === 'angebot') return viewAngebot(t[1]);
   if (t[0] === 'rechnung') return viewRechnung(t[1]);
+  if (t[0] === 'agb') return viewAgb();
   if (t[0] === 'einstellungen') return viewEinstellungen();
   viewStart();
 }
