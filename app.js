@@ -1124,7 +1124,15 @@ window.addEventListener('hashchange', route);
 window.addEventListener('load', function () {
   route();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
+    // Update: neuer Service Worker uebernimmt -> Seite laedt sich selbst neu
+    var hatteController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hatteController) { hatteController = true; return; }   // erste Installation
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(function (reg) {
+      if (reg.update) reg.update().catch(function () {});
+    }).catch(function () {});
   }
 });
 if (document.readyState !== 'loading') { /* schon geladen */ }
