@@ -1,0 +1,1023 @@
+/* app.js — Alpha-Glanz · Angebote & Rechnungen (PWA, offline) */
+(function () {
+'use strict';
+
+// ============================================================ Zustand
+var KEY = 'alpha-glanz-angebote-v1';
+
+function frisch() {
+  return {
+    eingerichtet: false,
+    firma: {
+      name: 'Alpha-Glanz Gebäudereinigung',
+      strasse: 'Marktstr. 10', plz: '85084', ort: 'Reichertshofen',
+      tel: '+49 174 185 54 75', email: 'info@alpha-glanz.de',
+      steuernummer: '', ustid: '', iban: '',
+      logo: null, logoW: 0, logoH: 0,
+      kleinunternehmer: false
+    },
+    satz: { verrechnungssatz: '', lohn: '', neben: '' },
+    faktoren: { unterhalt: 0.30, grund: 1.00, glas: 0.60, treppe: 0.40 },
+    zustand: { leicht: 0.8, normal: 1.0, stark: 1.3 },
+    zahlungsziel: 14,
+    gueltig: 30,
+    objekte: [], angebote: [], rechnungen: [],
+    zaehler: { angebot: {}, rechnung: {} }
+  };
+}
+
+var S;
+try { S = JSON.parse(localStorage.getItem(KEY) || 'null') || frisch(); } catch (e) { S = frisch(); }
+(function mischen() {
+  var d = frisch();
+  for (var k in d) if (S[k] === undefined) S[k] = d[k];
+  for (k in d.firma) if (S.firma[k] === undefined) S.firma[k] = d.firma[k];
+  for (k in d.satz) if (S.satz[k] === undefined) S.satz[k] = d.satz[k];
+  for (k in d.faktoren) if (S.faktoren[k] === undefined) S.faktoren[k] = d.faktoren[k];
+  for (k in d.zustand) if (S.zustand[k] === undefined) S.zustand[k] = d.zustand[k];
+})();
+
+function speichern() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { alert('Speichern fehlgeschlagen: ' + e); }
+}
+
+// ============================================================ Helfer
+function E(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function euro(n) {
+  if (n === '' || n == null || isNaN(n)) return '–';
+  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+}
+function euroZahl(n) {
+  if (n == null || isNaN(n)) return '0,00';
+  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function zahlDE(n, d) {
+  if (n == null || isNaN(n)) return '0';
+  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function isoHeute() {
+  var d = new Date();
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+function datumDE(iso) {
+  if (!iso) return '';
+  var t = String(iso).split('-');
+  return t.length === 3 ? t[2] + '.' + t[1] + '.' + t[0] : iso;
+}
+function plusTage(iso, tage) {
+  var d = new Date(iso + 'T12:00:00');
+  d.setDate(d.getDate() + Number(tage || 0));
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+function uid() { return 'i' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
+
+// ============================================================ Rechnung
+var WOCHEN = 52 / 12;
+
+var DIENSTE = {
+  unterhalt: { name: 'Unterhaltsreinigung' },
+  grund:     { name: 'Grundreinigung' },
+  glas:      { name: 'Glasreinigung' },
+  treppe:    { name: 'Treppenhausreinigung' }
+};
+
+var FREQ = {
+  w1: { text: '1× pro Woche', wochen: 1 },
+  w2: { text: '2× pro Woche', wochen: 2 },
+  w3: { text: '3× pro Woche', wochen: 3 },
+  w5: { text: '5× pro Woche', wochen: 5 },
+  e1: { text: 'einmalig', wochen: 0 }
+};
+
+function stundenRechnen(dienst, flaeche, frequenz, zustand) {
+  var f = Number(S.faktoren[dienst]) || 0;
+  var z = Number(S.zustand[zustand || 'normal']) || 1;
+  var fl = Number(flaeche) || 0;
+  var st = fl * f * z / 60;
+  if (frequenz === 'e1') return st;
+  var w = FREQ[frequenz] ? FREQ[frequenz].wochen : 0;
+  return st * w * WOCHEN;
+}
+
+function satzZahl() { return Number(S.satz.verrechnungssatz) || 0; }
+
+function positionText(p) {
+  var d = DIENSTE[p.dienst] ? DIENSTE[p.dienst].name : p.dienst;
+  var f = FREQ[p.frequenz] ? FREQ[p.frequenz].text : p.frequenz;
+  var t = d + ', ' + zahlDE(p.flaeche, 0) + ' m², ' + f;
+  if (p.pers) t += ', ' + p.pers + (p.pers === 1 ? ' Person' : ' Personen');
+  return t;
+}
+
+/** Minuten, die EINE Person pro Einsatz vor Ort ist. */
+function einsatzMinuten(dienst, flaeche, frequenz, zustand, pers) {
+  var gesamt = stundenRechnen(dienst, flaeche, frequenz, zustand);
+  var proMonat = frequenz === 'e1' ? 1 : (FREQ[frequenz] ? FREQ[frequenz].wochen * WOCHEN : 1);
+  var proEinsatz = gesamt / proMonat;
+  return proEinsatz * 60 / Math.max(1, Number(pers) || 1);
+}
+
+function margeBerechnen(positionen) {
+  var h = 0, umsatz = 0, personal = 0;
+  (positionen || []).forEach(function (p) {
+    h += Number(p.stunden) || 0;
+    umsatz += Number(p.preis) || 0;
+    personal += (Number(p.stunden) || 0) * (Number(S.satz.lohn) || 0);
+  });
+  var neben = personal * (Number(S.satz.neben) || 0) / 100;
+  var kosten = personal + neben;
+  var bleibt = umsatz - kosten;
+  return {
+    stunden: h, umsatz: umsatz, personal: personal, neben: neben,
+    kosten: kosten, bleibt: bleibt,
+    proStunde: h > 0 ? bleibt / h : 0
+  };
+}
+
+function summeRechnen(positionen, klein) {
+  var netto = 0;
+  (positionen || []).forEach(function (p) { netto += Number(p.preis) || 0; });
+  var mwst = klein ? 0 : netto * 0.19;
+  return { netto: netto, mwst: mwst, brutto: netto + mwst };
+}
+
+function neueNummer(art) {
+  var j = new Date().getFullYear();
+  if (!S.zaehler[art]) S.zaehler[art] = {};
+  var n = (S.zaehler[art][j] || 0) + 1;
+  S.zaehler[art][j] = n;
+  var drei = ('000' + n).slice(-3);
+  return art === 'angebot' ? ('A-' + j + '-' + drei) : (j + '-' + drei);
+}
+
+function findeObjekt(id) {
+  for (var i = 0; i < S.objekte.length; i++) if (S.objekte[i].id === id) return S.objekte[i];
+  return null;
+}
+function findeAngebot(id) {
+  for (var i = 0; i < S.angebote.length; i++) if (S.angebote[i].id === id) return S.angebote[i];
+  return null;
+}
+function findeRechnung(id) {
+  for (var i = 0; i < S.rechnungen.length; i++) if (S.rechnungen[i].id === id) return S.rechnungen[i];
+  return null;
+}
+
+// Fotos: IndexedDB (grosse Daten gehoeren nicht in localStorage)
+var FOTOS = (function () {
+  var dbp = null;
+  function auf() {
+    if (dbp) return dbp;
+    dbp = new Promise(function (res, rej) {
+      var r = indexedDB.open('ag-fotos', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('fotos', { keyPath: 'id' }); };
+      r.onsuccess = function () { res(r.result); };
+      r.onerror = function () { rej(r.error); };
+    });
+    return dbp;
+  }
+  function tu(art, fn) {
+    return auf().then(function (db) {
+      return new Promise(function (res, rej) {
+        var t = db.transaction('fotos', art), s = t.objectStore('fotos');
+        var q = fn(s);
+        t.oncomplete = function () { res(q && q.result); };
+        t.onerror = function () { rej(t.error); };
+      });
+    });
+  }
+  return {
+    legen: function (f) { return tu('readwrite', function (s) { return s.put(f); }); },
+    holen: function (id) { return tu('readonly', function (s) { return s.get(id); }); },
+    loeschen: function (id) { return tu('readwrite', function (s) { return s.delete(id); }); },
+    alle: function () { return tu('readonly', function (s) { return s.getAll(); }); }
+  };
+})();
+
+// Bild verkleinern -> JPEG-Daten-URL
+function bildKlein(datei, maxKante) {
+  return new Promise(function (res, rej) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var b = img.width, h = img.height, k = Math.min(1, (maxKante || 1280) / Math.max(b, h));
+        var c = document.createElement('canvas');
+        c.width = Math.round(b * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        res({ url: c.toDataURL('image/jpeg', 0.78), w: c.width, h: c.height });
+      };
+      img.onerror = rej;
+      img.src = fr.result;
+    };
+    fr.onerror = rej;
+    fr.readAsDataURL(datei);
+  });
+}
+
+function dataUrlBytes(url) {
+  var b64 = String(url).split(',')[1] || '';
+  var bin = atob(b64), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// ============================================================ Sicherung
+// Eine Datei mit allem: Firmendaten, Objekte, Angebote, Rechnungen, Fotos.
+// Zum Weitergeben (WhatsApp, Drive) und fuer den Geraetewechsel.
+function sicherungErstellen() {
+  return FOTOS.alle().catch(function () { return []; }).then(function (fotos) {
+    var paket = { app: 'alpha-glanz-angebote', version: 1, datum: new Date().toISOString(),
+                  daten: S, fotos: fotos || [] };
+    return JSON.stringify(paket);
+  });
+}
+
+function sicherungTeilen(text) {
+  var name = 'alpha-glanz-sicherung-' + isoHeute() + '.json';
+  var blob = new Blob([text], { type: 'application/json' });
+  var datei = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+    return navigator.share({ files: [datei], title: name }).catch(function () {});
+  }
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  return Promise.resolve();
+}
+
+function sicherungEinlesen(text) {
+  var paket = JSON.parse(text);
+  if (!paket || paket.app !== 'alpha-glanz-angebote' || !paket.daten) {
+    throw new Error('Das ist keine Sicherung dieser App.');
+  }
+  S = paket.daten;
+  var d = frisch();
+  for (var k in d) if (S[k] === undefined) S[k] = d[k];
+  for (k in d.firma) if (S.firma[k] === undefined) S.firma[k] = d.firma[k];
+  for (k in d.satz) if (S.satz[k] === undefined) S.satz[k] = d.satz[k];
+  for (k in d.faktoren) if (S.faktoren[k] === undefined) S.faktoren[k] = d.faktoren[k];
+  for (k in d.zustand) if (S.zustand[k] === undefined) S.zustand[k] = d.zustand[k];
+  speichern();
+  var fotos = paket.fotos || [];
+  return Promise.all(fotos.map(function (f) { return FOTOS.legen(f).catch(function () {}); }))
+    .then(function () { return fotos.length; });
+}
+
+// ============================================================ PDF
+function pdfFuss(doc, seite, gesamt) {
+  var F = S.firma, grau = [0.45, 0.47, 0.49];
+  doc.linie(20, 277, 190, 277, { dicke: 0.3, farbe: [0.8, 0.8, 0.8] });
+  var z1 = [F.name, F.strasse, (F.plz + ' ' + F.ort).trim()].filter(Boolean).join(' · ');
+  doc.text(20, 281, z1, { size: 7.5, farbe: grau });
+  var z2 = [];
+  if (F.steuernummer) z2.push('Steuernummer: ' + F.steuernummer);
+  if (F.ustid) z2.push('USt-ID: ' + F.ustid);
+  if (F.iban) z2.push('IBAN: ' + F.iban);
+  if (z2.length) doc.text(20, 284.5, z2.join(' · '), { size: 7.5, farbe: grau });
+  doc.text(190, 281, 'Seite ' + seite + ' von ' + gesamt, { size: 7.5, farbe: grau, align: 'right' });
+}
+
+function pdfTabellenkopf(doc, y) {
+  var grau = [0.42, 0.44, 0.46];
+  doc.text(20, y, 'Pos.', { size: 8, fett: true, farbe: grau });
+  doc.text(28, y, 'Leistung', { size: 8, fett: true, farbe: grau });
+  doc.text(124, y, 'Menge', { size: 8, fett: true, farbe: grau, align: 'right' });
+  doc.text(126, y, 'Einheit', { size: 8, fett: true, farbe: grau });
+  doc.text(162, y, 'Einzelpreis', { size: 8, fett: true, farbe: grau, align: 'right' });
+  doc.text(190, y, 'Gesamt', { size: 8, fett: true, farbe: grau, align: 'right' });
+  doc.linie(20, y + 2.5, 190, y + 2.5, { dicke: 0.4, farbe: [0.65, 0.65, 0.65] });
+  return y + 8;
+}
+
+function pdfBauen(art, d) {
+  var doc = new PdfDoc();
+  var F = S.firma;
+  var grau = [0.42, 0.44, 0.46];
+  var klein = !!F.kleinunternehmer;
+  var angebot = art === 'angebot';
+
+  if (F.logo) {
+    try { doc.bildHinzufuegen('logo', dataUrlBytes(F.logo), F.logoW || 720, F.logoH || 393); } catch (e) {}
+  }
+
+  doc.neueSeite();
+
+  // --- Briefkopf links
+  doc.text(20, 22, F.name, { size: 11, fett: true });
+  var kopf = [F.strasse, (F.plz + ' ' + F.ort).trim(), F.tel ? 'Tel. ' + F.tel : '', F.email].filter(Boolean);
+  for (var i = 0; i < kopf.length; i++) doc.text(20, 27.5 + i * 4.4, kopf[i], { size: 8.5, farbe: grau });
+
+  // --- Logo rechts
+  if (F.logo) {
+    var lh = 15, lw = lh * ((F.logoW || 720) / (F.logoH || 393));
+    if (lw > 44) { lw = 44; lh = lw * ((F.logoH || 393) / (F.logoW || 720)); }
+    doc.bild('logo', 190 - lw, 15, lw, lh);
+  }
+
+  // --- Titel rechts
+  var y = F.logo ? 46 : 30;
+  doc.text(190, y, angebot ? 'ANGEBOT' : 'RECHNUNG', { size: 21, fett: true, align: 'right' });
+  y += 8;
+  doc.text(190, y, angebot ? ('Nr. ' + d.nummer) : ('Rechnungsnummer: ' + d.nummer), { size: 9.5, align: 'right' });
+  y += 4.4;
+  if (angebot) {
+    doc.text(190, y, 'Datum: ' + datumDE(d.datum), { size: 9.5, align: 'right' });
+    y += 4.4;
+    if (d.gueltigBis) doc.text(190, y, 'Gültig bis: ' + datumDE(d.gueltigBis), { size: 9.5, align: 'right' });
+  } else {
+    doc.text(190, y, 'Rechnungsdatum: ' + datumDE(d.datum), { size: 9.5, align: 'right' });
+    y += 4.4;
+    if (d.leistungsdatum) doc.text(190, y, 'Leistungsdatum: ' + datumDE(d.leistungsdatum), { size: 9.5, align: 'right' });
+  }
+
+  // --- Empfänger
+  var k = d.kunde || {};
+  var y2 = 74;
+  doc.text(20, y2, k.name || '', { size: 10.5, fett: true });
+  if (k.strasse) doc.text(20, y2 + 5, k.strasse, { size: 10.5 });
+  var ort = ((k.plz || '') + ' ' + (k.ort || '')).trim();
+  if (ort) doc.text(20, y2 + 10, ort, { size: 10.5 });
+
+  // --- Anrede
+  y = 98;
+  doc.text(20, y, 'Sehr geehrte Damen und Herren,', { size: 10 });
+  y += 6;
+  doc.text(20, y, angebot ? 'wir bieten Ihnen folgende Leistungen an:' :
+    'für die erbrachten Leistungen berechnen wir:', { size: 10 });
+  y += 10;
+
+  // --- Tabelle
+  y = pdfTabellenkopf(doc, y);
+  var pos = d.positionen || [];
+  for (i = 0; i < pos.length; i++) {
+    var p = pos[i];
+    var text = p.text || positionText(p);
+    var zeilen = pdfUmbruch(text, 76, 9, false);
+    if (y + zeilen.length * 4.2 + 8 > 262) {
+      doc.neueSeite();
+      y = pdfTabellenkopf(doc, 25);
+    }
+    doc.text(20, y, String(i + 1), { size: 9 });
+    for (var z = 0; z < zeilen.length; z++) doc.text(28, y + z * 4.2, zeilen[z], { size: 9 });
+    doc.text(124, y, zahlDE(p.stunden, 1), { size: 9, align: 'right' });
+    doc.text(126, y, 'Std.', { size: 9 });
+    doc.text(162, y, euroZahl(p.satz), { size: 9, align: 'right' });
+    doc.text(190, y, euroZahl(p.preis), { size: 9, align: 'right' });
+    y += zeilen.length * 4.2 + 2.6;
+  }
+
+  // --- Summen
+  var su = summeRechnen(pos, klein);
+  if (y > 235) { doc.neueSeite(); y = 25; }
+  y += 4;
+  doc.linie(118, y, 190, y, { dicke: 0.4, farbe: [0.65, 0.65, 0.65] });
+  y += 6;
+  doc.text(118, y, 'Zwischensumme netto', { size: 9 });
+  doc.text(190, y, euroZahl(su.netto), { size: 9, align: 'right' });
+  y += 5;
+  if (!klein) {
+    doc.text(118, y, 'Umsatzsteuer 19 %', { size: 9 });
+    doc.text(190, y, euroZahl(su.mwst), { size: 9, align: 'right' });
+    y += 5;
+  }
+  doc.text(118, y, 'Gesamtbetrag', { size: 10.5, fett: true });
+  doc.text(190, y, euroZahl(su.brutto), { size: 10.5, fett: true, align: 'right' });
+  y += 12;
+
+  // --- Schlusstext
+  if (angebot) {
+    if (d.gueltigBis) { doc.text(20, y, 'Dieses Angebot ist gültig bis ' + datumDE(d.gueltigBis) + '.', { size: 9.5 }); y += 5; }
+    doc.text(20, y, 'Zahlungsziel: ' + (S.zahlungsziel || 14) + ' Tage nach Rechnungserhalt.', { size: 9.5 }); y += 5;
+  } else {
+    if (d.faelligAm) { doc.text(20, y, 'Zahlbar bis ' + datumDE(d.faelligAm) + ' (' + (S.zahlungsziel || 14) + ' Tage).', { size: 9.5 }); y += 5; }
+    if (F.iban) { doc.text(20, y, 'Bitte überweisen Sie den Betrag auf IBAN ' + F.iban + '.', { size: 9.5 }); y += 5; }
+    if (klein) { doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
+  }
+  y += 6;
+  doc.text(20, y, 'Mit freundlichen Grüßen', { size: 9.5 }); y += 5;
+  doc.text(20, y, F.name, { size: 9.5 });
+
+  // --- Fusszeile auf jeder Seite
+  for (var s = 0; s < doc.seiten.length; s++) {
+    doc.seite = doc.seiten[s];
+    pdfFuss(doc, s + 1, doc.seiten.length);
+  }
+  return doc.daten();
+}
+
+function pdfTeilen(bytes, name) {
+  var blob = new Blob([bytes], { type: 'application/pdf' });
+  var datei = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+    return navigator.share({ files: [datei], title: name }).catch(function () {});
+  }
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  return Promise.resolve();
+}
+
+// ============================================================ Ansichten
+function kopfSetzen(titel, unter) {
+  var F = S.firma;
+  var bild = F.logo ? '<img src="' + F.logo + '" alt="Logo">' :
+    '<div style="width:34px;height:34px;border-radius:9px;background:var(--blau);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">AG</div>';
+  document.getElementById('kopf').innerHTML = bild +
+    '<div><h1 class="t">' + E(titel) + '</h1><div class="z">' + E(unter || '') + '</div></div>';
+}
+
+function leisteSetzen(aktiv) {
+  var p = [
+    ['#/', '▤', 'Angebote', 'angebote'],
+    ['#/rechnungen', '▦', 'Rechnungen', 'rechnungen'],
+    ['#/objekte', '⌂', 'Objekte', 'objekte'],
+    ['#/einstellungen', '⚙', 'Einstellungen', 'einstellungen']
+  ];
+  document.getElementById('leiste').innerHTML = p.map(function (x) {
+    return '<a href="' + x[0] + '" class="' + (x[3] === aktiv ? 'on' : '') + '"><span class="i">' + x[1] + '</span>' + x[2] + '</a>';
+  }).join('');
+}
+
+function warnungWennNichtEingerichtet() {
+  if (S.eingerichtet) return '';
+  return '<div class="warn"><b>Erst einrichten.</b> Firmendaten und Zahlen eintragen – ' +
+    'vorher kann die App nicht rechnen.<br><br><a class="knopf" href="#/einstellungen">Jetzt einrichten</a></div>';
+}
+
+// ---------------------------------------------------------- Start (Angebote)
+function viewStart() {
+  leisteSetzen('angebote');
+  kopfSetzen('Angebote', S.firma.name);
+  var h = warnungWennNichtEingerichtet();
+  h += '<a class="knopf gruen" href="#/neu">＋ Neues Angebot</a>';
+  if (!S.angebote.length) {
+    h += '<p class="klein">Noch kein Angebot. „Neues Angebot“ anlegen: Objekt wählen, Leistungen ' +
+      'ankreuzen, Preis erscheint – dann PDF.</p>';
+  } else {
+    h += S.angebote.map(function (a) {
+      var su = summeRechnen(a.positionen, S.firma.kleinunternehmer);
+      return '<a class="zeile" href="#/angebot/' + a.id + '">' +
+        '<div><div class="l">' + E(a.nummer) + '</div><div class="s">' + datumDE(a.datum) + ' · ' +
+        E(a.kunde && a.kunde.name || '') + '</div></div>' +
+        '<div class="r">' + euro(su.brutto) + '</div></a>';
+    }).join('');
+  }
+  document.getElementById('app').innerHTML = h;
+}
+
+// ---------------------------------------------------------- Rechnungen
+function viewRechnungen() {
+  leisteSetzen('rechnungen');
+  kopfSetzen('Rechnungen', S.firma.name);
+  var h = '';
+  if (!S.rechnungen.length) {
+    h += '<p class="klein">Noch keine Rechnung. Eine Rechnung entsteht aus einem Angebot: ' +
+      'Angebot öffnen → „Rechnung daraus machen“.</p>';
+  } else {
+    h += S.rechnungen.map(function (r) {
+      var su = summeRechnen(r.positionen, S.firma.kleinunternehmer);
+      return '<a class="zeile" href="#/rechnung/' + r.id + '">' +
+        '<div><div class="l">' + E(r.nummer) + '</div><div class="s">' + datumDE(r.datum) + ' · ' +
+        E(r.kunde && r.kunde.name || '') + '</div></div>' +
+        '<div class="r">' + euro(su.brutto) + '</div></a>';
+    }).join('');
+  }
+  document.getElementById('app').innerHTML = h;
+}
+
+// ---------------------------------------------------------- Objekte
+function viewObjekte() {
+  leisteSetzen('objekte');
+  kopfSetzen('Objekte', S.objekte.length + ' angelegt');
+  var h = '<a class="knopf" href="#/objekt/neu">＋ Neues Objekt</a>';
+  if (!S.objekte.length) {
+    h += '<p class="klein">Ein Objekt ist die Adresse, an der gereinigt wird: Fläche, Zustand, Zugang, Fotos.</p>';
+  }
+  h += S.objekte.map(function (o) {
+    return '<a class="zeile" href="#/objekt/' + o.id + '">' +
+      '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
+      E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div>' +
+      '<div class="r">›</div></a>';
+  }).join('');
+  document.getElementById('app').innerHTML = h;
+}
+
+// ---------------------------------------------------------- Objekt-Formular
+function viewObjektForm(id) {
+  leisteSetzen('objekte');
+  var o = id ? findeObjekt(id) : null;
+  if (id && !o) { location.hash = '#/objekte'; return; }
+  var neu = !o;
+  if (neu) o = { id: uid(), name: '', kunde: '', strasse: '', plz: '', ort: '', flaeche: '', zustand: 'normal', zugang: '', notiz: '', fotos: [] };
+
+  kopfSetzen(neu ? 'Neues Objekt' : 'Objekt', o.name || '');
+
+  var zust = ['leicht', 'normal', 'stark'].map(function (z) {
+    return '<option value="' + z + '"' + (o.zustand === z ? ' selected' : '') + '>' +
+      ({ leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' })[z] + '</option>';
+  }).join('');
+
+  var h = '<div class="karte">' +
+    '<div class="feld"><label>Name des Objekts</label><input id="f_name" value="' + E(o.name) + '" placeholder="z. B. Bürogebäude Marktstraße"></div>' +
+    '<div class="feld"><label>Auftraggeber (Kunde)</label><input id="f_kunde" value="' + E(o.kunde) + '" placeholder="Firma oder Person"></div>' +
+    '<div class="feld"><label>Straße</label><input id="f_strasse" value="' + E(o.strasse) + '"></div>' +
+    '<div class="reihe"><div class="feld"><label>PLZ</label><input id="f_plz" value="' + E(o.plz) + '" inputmode="numeric"></div>' +
+    '<div class="feld"><label>Ort</label><input id="f_ort" value="' + E(o.ort) + '"></div></div>' +
+    '<div class="feld"><label>Fläche in m²</label><input id="f_flaeche" type="number" inputmode="decimal" value="' + E(o.flaeche) + '"></div>' +
+    '<div class="feld"><label>Zustand</label><select id="f_zustand">' + zust + '</select></div>' +
+    '<div class="feld"><label>Zugang</label><textarea id="f_zugang" placeholder="Schlüssel, Zeiten, Ansprechpartner">' + E(o.zugang) + '</textarea></div>' +
+    '<div class="feld"><label>Notiz</label><textarea id="f_notiz">' + E(o.notiz) + '</textarea></div>' +
+    '</div>';
+
+  h += '<div class="karte"><h3>Fotos</h3><div class="fotos" id="fotos"></div>' +
+    '<input type="file" id="foto_dazu" accept="image/*" capture="environment" style="margin-top:10px">' +
+    '<p class="klein" style="margin-top:6px">Mit der Handy-Kamera aufnehmen. Hängen am Objekt.</p></div>';
+
+  h += '<button class="knopf" id="speichern">Speichern</button>';
+  if (!neu) {
+    h += '<a class="knopf hell" href="#/leistungen/' + o.id + '">Angebot daraus machen →</a>';
+    h += '<button class="knopf rot" id="weg">Objekt löschen</button>';
+  }
+  document.getElementById('app').innerHTML = h;
+
+  // Fotos liegen in IndexedDB, im Objekt steht nur die Kennung.
+  // (Sonst waere localStorage nach ~30 Fotos voll - 5 MB Grenze.)
+  function fotosZeigen() {
+    var box = document.getElementById('fotos');
+    if (!o.fotos.length) { box.innerHTML = '<span class="klein">noch keine Fotos</span>'; return; }
+    Promise.all(o.fotos.map(function (id) { return FOTOS.holen(id).catch(function () { return null; }); }))
+      .then(function (fs) {
+        fs = fs.filter(Boolean);
+        box.innerHTML = fs.map(function (f) {
+          return '<div class="f"><img src="' + f.url + '" alt=""><button class="x" data-f="' + f.id + '">×</button></div>';
+        }).join('');
+        box.querySelectorAll('.x').forEach(function (b) {
+          b.onclick = function () {
+            var fid = b.getAttribute('data-f');
+            o.fotos = o.fotos.filter(function (x) { return x !== fid; });
+            FOTOS.loeschen(fid);
+            speichern();
+            fotosZeigen();
+          };
+        });
+      });
+  }
+  fotosZeigen();
+
+  document.getElementById('foto_dazu').onchange = function (ev) {
+    var dateien = Array.prototype.slice.call(ev.target.files || []);
+    dateien.forEach(function (datei) {
+      bildKlein(datei, 1280).then(function (b) {
+        var f = { id: uid(), url: b.url, w: b.w, h: b.h, name: datei.name };
+        FOTOS.legen(f).catch(function () {});
+        o.fotos.push(f.id);
+        speichern();
+        fotosZeigen();
+      });
+    });
+    ev.target.value = '';
+  };
+
+  document.getElementById('speichern').onclick = function () {
+    o.name = document.getElementById('f_name').value.trim();
+    o.kunde = document.getElementById('f_kunde').value.trim();
+    o.strasse = document.getElementById('f_strasse').value.trim();
+    o.plz = document.getElementById('f_plz').value.trim();
+    o.ort = document.getElementById('f_ort').value.trim();
+    o.flaeche = document.getElementById('f_flaeche').value;
+    o.zustand = document.getElementById('f_zustand').value;
+    o.zugang = document.getElementById('f_zugang').value.trim();
+    o.notiz = document.getElementById('f_notiz').value.trim();
+    if (neu) S.objekte.unshift(o);
+    speichern();
+    location.hash = neu ? ('#/objekt/' + o.id) : '#/objekte';
+  };
+
+  var w = document.getElementById('weg');
+  if (w) w.onclick = function () {
+    if (!confirm('Objekt „' + (o.name || '') + '“ wirklich löschen?')) return;
+    S.objekte = S.objekte.filter(function (x) { return x.id !== o.id; });
+    speichern();
+    location.hash = '#/objekte';
+  };
+}
+
+// ---------------------------------------------------------- Objekt wählen
+function viewNeu() {
+  leisteSetzen('angebote');
+  kopfSetzen('Neues Angebot', 'Für welches Objekt?');
+  var h = '';
+  if (!S.eingerichtet) h += warnungWennNichtEingerichtet();
+  h += '<a class="knopf" href="#/objekt/neu">＋ Neues Objekt anlegen</a>';
+  if (!S.objekte.length) {
+    h += '<p class="klein">Noch kein Objekt. Erst das Objekt anlegen (Fläche, Zustand, Zugang, Fotos) – dann die Leistungen.</p>';
+  } else {
+    h += S.objekte.map(function (o) {
+      return '<a class="zeile" href="#/leistungen/' + o.id + '">' +
+        '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
+        E(o.strasse || '') + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div><div class="r">›</div></a>';
+    }).join('');
+  }
+  document.getElementById('app').innerHTML = h;
+}
+
+// ---------------------------------------------------------- Leistungen
+var L = null;
+
+function viewLeistungen(objektId) {
+  leisteSetzen('angebote');
+  var o = findeObjekt(objektId);
+  if (!o) { location.hash = '#/objekte'; return; }
+  kopfSetzen('Leistungen', o.name || '');
+
+  if (!L || L.objektId !== objektId) {
+    L = { objektId: objektId, posten: {} };
+    Object.keys(DIENSTE).forEach(function (k) {
+      L.posten[k] = { an: k === 'unterhalt', flaeche: o.flaeche || '', freq: k === 'grund' ? 'e1' : 'w2', pers: 1 };
+    });
+  }
+
+  var h = '<div class="karte eng"><b>' + E(o.name || 'Objekt') + '</b><br>' +
+    '<span class="klein">' + zahlDE(o.flaeche, 0) + ' m² · ' +
+    ({ leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' }[o.zustand] || 'normal') + '</span></div>';
+
+  h += Object.keys(DIENSTE).map(function (k) {
+    var p = L.posten[k];
+    // 16.12.: „einmalig" steht in JEDER Frequenz-Liste (Jura)
+    var opt = Object.keys(FREQ)
+      .map(function (x) { return '<option value="' + x + '"' + (p.freq === x ? ' selected' : '') + '>' + FREQ[x].text + '</option>'; }).join('');
+    return '<div class="pos" data-k="' + k + '">' +
+      '<label><input type="checkbox" class="an"' + (p.an ? ' checked' : '') + '> ' + DIENSTE[k].name + '</label>' +
+      '<div class="reihe" style="margin-top:10px">' +
+        '<div class="feld" style="margin:0"><label>Fläche m²</label><input class="fl" type="number" inputmode="decimal" value="' + E(p.flaeche) + '"></div>' +
+        '<div class="feld" style="margin:0"><label>Frequenz</label><select class="fr">' + opt + '</select></div>' +
+      '</div>' +
+      '<div class="feld" style="margin:10px 0 0"><label>Personen (eingesetzt)</label><input class="pe" type="number" inputmode="numeric" min="1" value="' + (p.pers || 1) + '"></div>' +
+      '<div class="s" id="z_' + k + '" style="margin-top:8px"></div>' +
+    '</div>';
+  }).join('');
+
+  h += '<div class="karte"><div class="summe gross"><span>Summe netto</span><span id="netto">–</span></div>' +
+    '<p class="klein" id="margezeile" style="margin-top:6px"></p></div>';
+  h += '<button class="knopf gruen" id="weiter">Weiter → Angebot</button>';
+
+  document.getElementById('app').innerHTML = h;
+
+  function rechnen() {
+    var netto = 0, std = 0, personal = 0;
+    Object.keys(DIENSTE).forEach(function (k) {
+      var p = L.posten[k];
+      var el = document.querySelector('.pos[data-k="' + k + '"]');
+      var z = document.getElementById('z_' + k);
+      if (!p.an) { z.textContent = 'nicht gewählt'; return; }
+      var st = stundenRechnen(k, p.flaeche, p.freq, o.zustand);
+      var preis = st * satzZahl();
+      netto += preis; std += st; personal += st * (Number(S.satz.lohn) || 0);
+      var min = einsatzMinuten(k, p.flaeche, p.freq, o.zustand, p.pers);
+      z.innerHTML = zahlDE(st, 1) + ' Std. · <b>' + euro(preis) + '</b>' +
+        (p.freq === 'e1' ? ' einmalig' : ' pro Monat') +
+        '<br>' + (Number(p.pers) || 1) + ' ' + ((Number(p.pers) || 1) === 1 ? 'Person' : 'Personen') +
+        ' · ' + Math.round(min) + ' Min. pro Einsatz';
+    });
+    document.getElementById('netto').textContent = euro(netto);
+    var bleibt = netto - personal * (1 + (Number(S.satz.neben) || 0) / 100);
+    document.getElementById('margezeile').textContent = std > 0
+      ? ('Bleibt pro Stunde: ' + euro(std > 0 ? bleibt / std : 0) + ' · ' + zahlDE(std, 1) + ' Std.')
+      : 'Leistung anklicken, dann rechnet die App.';
+  }
+
+  document.querySelectorAll('.pos').forEach(function (box) {
+    var k = box.getAttribute('data-k');
+    var p = L.posten[k];
+    box.querySelector('.an').onchange = function (e) { p.an = e.target.checked; rechnen(); };
+    box.querySelector('.fl').oninput = function (e) { p.flaeche = e.target.value; rechnen(); };
+    box.querySelector('.pe').oninput = function (e) { p.pers = Number(e.target.value) || 1; rechnen(); };
+    var fr = box.querySelector('.fr');
+    if (fr) fr.onchange = function (e) { p.freq = e.target.value; rechnen(); };
+  });
+
+  rechnen();
+
+  document.getElementById('weiter').onclick = function () {
+    var positionen = [];
+    Object.keys(DIENSTE).forEach(function (k) {
+      var p = L.posten[k];
+      if (!p.an) return;
+      var st = stundenRechnen(k, p.flaeche, p.freq, o.zustand);
+      if (st <= 0) return;
+      var pos = {
+        dienst: k, flaeche: Number(p.flaeche) || 0, frequenz: p.freq, pers: Number(p.pers) || 1,
+        stunden: st, satz: satzZahl(), preis: st * satzZahl()
+      };
+      pos.text = positionText(pos);
+      positionen.push(pos);
+    });
+    if (!positionen.length) { alert('Bitte mindestens eine Leistung wählen.'); return; }
+    var a = {
+      id: uid(), nummer: neueNummer('angebot'), datum: isoHeute(),
+      gueltigBis: plusTage(isoHeute(), S.gueltig || 30),
+      objektId: o.id,
+      kunde: { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort },
+      positionen: positionen
+    };
+    S.angebote.unshift(a);
+    speichern();
+    L = null;
+    location.hash = '#/angebot/' + a.id;
+  };
+}
+
+// ---------------------------------------------------------- Angebot ansehen
+function positionsHtml(pos) {
+  return pos.map(function (p, i) {
+    return '<div class="pos"><div class="k"><span class="n">' + (i + 1) + '. ' + E(p.text || positionText(p)) +
+      '</span><span class="p">' + euro(p.preis) + '</span></div>' +
+      '<div class="s">' + zahlDE(p.stunden, 1) + ' Std. × ' + euroZahl(p.satz) + ' €</div></div>';
+  }).join('');
+}
+
+function margeHtml(pos) {
+  var m = margeBerechnen(pos);
+  return '<div class="marge"><div class="k">Bleibt pro Stunde</div>' +
+    '<div class="v">' + euro(m.proStunde) + '</div>' +
+    '<div class="z"><span>Umsatz</span><b>' + euro(m.umsatz) + '</b></div>' +
+    '<div class="z"><span>Personal</span><b>' + euro(m.personal) + '</b></div>' +
+    '<div class="z"><span>Material, Fahrt, Verwaltung</span><b>' + euro(m.neben) + '</b></div>' +
+    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + '</b></div></div>';
+}
+
+function summenHtml(pos) {
+  var su = summeRechnen(pos, S.firma.kleinunternehmer);
+  var h = '<div class="karte"><div class="summe"><span>Zwischensumme netto</span><span>' + euro(su.netto) + '</span></div>';
+  if (!S.firma.kleinunternehmer) h += '<div class="summe"><span>Umsatzsteuer 19 %</span><span>' + euro(su.mwst) + '</span></div>';
+  h += '<div class="summe gross"><span>Gesamtbetrag</span><span>' + euro(su.brutto) + '</span></div></div>';
+  return h;
+}
+
+function pdfKnopf(bytes, name) {
+  var blob = new Blob([bytes], { type: 'application/pdf' });
+  var datei = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+    navigator.share({ files: [datei], title: name }).catch(function () {});
+  } else {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+}
+
+function viewAngebot(id) {
+  leisteSetzen('angebote');
+  var a = findeAngebot(id);
+  if (!a) { location.hash = '#/'; return; }
+  kopfSetzen('Angebot ' + a.nummer, a.kunde && a.kunde.name || '');
+
+  var h = '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
+    '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span></div>';
+  h += positionsHtml(a.positionen);
+  h += summenHtml(a.positionen);
+  h += margeHtml(a.positionen);
+  h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
+  h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
+  h += '<button class="knopf" id="rechnung">🧾 Rechnung daraus machen</button>';
+  h += '<button class="knopf rot" id="weg">Angebot löschen</button>';
+  document.getElementById('app').innerHTML = h;
+
+  document.getElementById('pdf').onclick = function () {
+    pdfKnopf(pdfBauen('angebot', a), 'Angebot-' + a.nummer + '.pdf');
+  };
+  document.getElementById('pdf2').onclick = function () {
+    var bytes = pdfBauen('angebot', a);
+    var blob = new Blob([bytes], { type: 'application/pdf' });
+    var u = document.createElement('a');
+    u.href = URL.createObjectURL(blob); u.download = 'Angebot-' + a.nummer + '.pdf';
+    document.body.appendChild(u); u.click();
+    setTimeout(function () { URL.revokeObjectURL(u.href); u.remove(); }, 1500);
+  };
+  document.getElementById('rechnung').onclick = function () {
+    if (!confirm('Rechnung aus Angebot ' + a.nummer + ' machen?')) return;
+    var r = {
+      id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
+      leistungsdatum: a.datum,
+      faelligAm: plusTage(isoHeute(), S.zahlungsziel || 14),
+      angebotId: a.id, kunde: a.kunde, positionen: a.positionen
+    };
+    S.rechnungen.unshift(r);
+    speichern();
+    location.hash = '#/rechnung/' + r.id;
+  };
+  document.getElementById('weg').onclick = function () {
+    if (!confirm('Angebot ' + a.nummer + ' löschen?')) return;
+    S.angebote = S.angebote.filter(function (x) { return x.id !== a.id; });
+    speichern();
+    location.hash = '#/';
+  };
+}
+
+function pflichtWarnung() {
+  var F = S.firma, fehlt = [];
+  if (!F.steuernummer && !F.ustid) fehlt.push('Steuernummer oder USt-ID');
+  if (!F.iban) fehlt.push('IBAN');
+  if (!fehlt.length) return '';
+  return '<div class="warn"><b>Für die Rechnung fehlt noch:</b> ' + fehlt.join(', ') +
+    '. <a href="#/einstellungen">In den Einstellungen eintragen →</a></div>';
+}
+
+function viewRechnung(id) {
+  leisteSetzen('rechnungen');
+  var r = findeRechnung(id);
+  if (!r) { location.hash = '#/rechnungen'; return; }
+  kopfSetzen('Rechnung ' + r.nummer, r.kunde && r.kunde.name || '');
+
+  var h = pflichtWarnung() + '<div class="karte eng"><b>' + E(r.nummer) + '</b> · ' + datumDE(r.datum) +
+    '<br><span class="klein">' + E(r.kunde && r.kunde.name || '') + ' · zahlbar bis ' + datumDE(r.faelligAm) + '</span></div>';
+  h += positionsHtml(r.positionen);
+  h += summenHtml(r.positionen);
+  h += margeHtml(r.positionen);
+  h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
+  h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
+  h += '<button class="knopf rot" id="weg">Rechnung löschen</button>';
+  document.getElementById('app').innerHTML = h;
+
+  document.getElementById('pdf').onclick = function () {
+    pdfKnopf(pdfBauen('rechnung', r), 'Rechnung-' + r.nummer + '.pdf');
+  };
+  document.getElementById('pdf2').onclick = function () {
+    var bytes = pdfBauen('rechnung', r);
+    var blob = new Blob([bytes], { type: 'application/pdf' });
+    var u = document.createElement('a');
+    u.href = URL.createObjectURL(blob); u.download = 'Rechnung-' + r.nummer + '.pdf';
+    document.body.appendChild(u); u.click();
+    setTimeout(function () { URL.revokeObjectURL(u.href); u.remove(); }, 1500);
+  };
+  document.getElementById('weg').onclick = function () {
+    if (!confirm('Rechnung ' + r.nummer + ' löschen?')) return;
+    S.rechnungen = S.rechnungen.filter(function (x) { return x.id !== r.id; });
+    speichern();
+    location.hash = '#/rechnungen';
+  };
+}
+
+// ---------------------------------------------------------- Einstellungen
+function viewEinstellungen() {
+  leisteSetzen('einstellungen');
+  kopfSetzen('Einstellungen', 'Firma, Zahlen, Faktoren');
+  var F = S.firma;
+
+  var h = '<div class="karte"><h3>Firma</h3>' +
+    '<div class="feld"><label>Name</label><input id="e_name" value="' + E(F.name) + '"></div>' +
+    '<div class="feld"><label>Straße</label><input id="e_strasse" value="' + E(F.strasse) + '"></div>' +
+    '<div class="reihe"><div class="feld"><label>PLZ</label><input id="e_plz" value="' + E(F.plz) + '"></div>' +
+    '<div class="feld"><label>Ort</label><input id="e_ort" value="' + E(F.ort) + '"></div></div>' +
+    '<div class="feld"><label>Telefon</label><input id="e_tel" value="' + E(F.tel) + '"></div>' +
+    '<div class="feld"><label>E-Mail</label><input id="e_email" value="' + E(F.email) + '"></div>' +
+    '<div class="feld"><label>Steuernummer</label><input id="e_stnr" value="' + E(F.steuernummer) + '"></div>' +
+    '<div class="feld"><label>USt-ID</label><input id="e_ustid" value="' + E(F.ustid) + '"></div>' +
+    '<div class="feld"><label>IBAN</label><input id="e_iban" value="' + E(F.iban) + '"></div>' +
+    '<div class="feld"><label>Logo</label><input type="file" id="e_logo" accept="image/*"></div>' +
+    '<p class="klein" id="logozeile">' + (F.logo ? 'Logo gesetzt' : 'kein Logo') + '</p>' +
+    '<div class="feld"><label><input type="checkbox" id="e_klein" ' + (F.kleinunternehmer ? 'checked' : '') + ' style="width:22px;height:22px;vertical-align:-4px"> Kleinunternehmer (§ 19 UStG)</label></div>' +
+    '</div>';
+
+  h += '<div class="karte"><h3>Meine Zahlen</h3>' +
+    '<p class="klein">Diese Zahlen trägt der Betrieb selbst ein. Nichts ist fest eingebaut.</p>' +
+    '<div class="feld"><label>Verrechnungssatz pro Stunde (€)</label><input id="e_satz" type="number" inputmode="decimal" value="' + E(S.satz.verrechnungssatz) + '"></div>' +
+    '<div class="feld"><label>Lohn pro Stunde (€)</label><input id="e_lohn" type="number" inputmode="decimal" value="' + E(S.satz.lohn) + '"></div>' +
+    '<div class="feld"><label>Material, Fahrt, Verwaltung (% auf Lohn)</label><input id="e_neben" type="number" inputmode="decimal" value="' + E(S.satz.neben) + '"></div>' +
+    '</div>';
+
+  h += '<div class="karte"><h3>Faktoren (Minuten pro m²)</h3>' +
+    '<p class="klein">Annahmen – im Betrieb änderbar.</p>' +
+    Object.keys(DIENSTE).map(function (k) {
+      return '<div class="feld"><label>' + DIENSTE[k].name + '</label><input class="e_fak" data-k="' + k + '" type="number" inputmode="decimal" step="0.01" value="' + E(S.faktoren[k]) + '"></div>';
+    }).join('') +
+    '</div>';
+
+  h += '<div class="karte"><h3>Zustand (Faktor)</h3><div class="reihe">' +
+    Object.keys(S.zustand).map(function (z) {
+      return '<div class="feld"><label>' + z + '</label><input class="e_zust" data-z="' + z + '" type="number" inputmode="decimal" step="0.05" value="' + E(S.zustand[z]) + '"></div>';
+    }).join('') + '</div></div>';
+
+  h += '<div class="karte"><h3>Angebot & Rechnung</h3><div class="reihe">' +
+    '<div class="feld"><label>Zahlungsziel (Tage)</label><input id="e_zahl" type="number" inputmode="numeric" value="' + E(S.zahlungsziel) + '"></div>' +
+    '<div class="feld"><label>Angebot gültig (Tage)</label><input id="e_gueltig" type="number" inputmode="numeric" value="' + E(S.gueltig) + '"></div>' +
+    '</div></div>';
+
+  h += '<div class="karte"><h3>Sicherung</h3>' +
+    '<p class="klein">Alles in einer Datei: Firmendaten, Objekte, Angebote, Rechnungen, Fotos. ' +
+    'Zum Aufbewahren, Weitergeben oder für ein neues Handy.</p>' +
+    '<button class="knopf hell" id="e_sicherung">Sicherung erstellen</button>' +
+    '<label class="knopf hell" for="e_einlesen">Sicherung einlesen</label>' +
+    '<input type="file" id="e_einlesen" accept="application/json,.json" style="display:none">' +
+    '</div>';
+
+  h += '<button class="knopf gruen" id="e_speichern">Speichern</button>';
+  h += '<p class="klein">Pflichtangaben und Kleinunternehmerregelung klärt der Betrieb mit seinem Steuerberater. Die App gibt keine Rechtsberatung.</p>';
+
+  document.getElementById('app').innerHTML = h;
+
+  document.getElementById('e_sicherung').onclick = function () {
+    sicherungErstellen().then(function (text) { sicherungTeilen(text); });
+  };
+
+  document.getElementById('e_einlesen').onchange = function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var fr = new FileReader();
+    fr.onload = function () {
+      try {
+        if (!confirm('Sicherung einlesen? Die aktuellen Daten werden ersetzt.')) return;
+        sicherungEinlesen(fr.result).then(function (n) {
+          alert('Sicherung eingelesen (' + n + ' Fotos). Die Seite wird neu geladen.');
+          location.reload();
+        }).catch(function (e) { alert('Fehler: ' + e); });
+      } catch (e) { alert('Fehler: ' + e.message); }
+    };
+    fr.readAsText(f);
+    ev.target.value = '';
+  };
+
+  document.getElementById('e_logo').onchange = function (ev) {
+    var d = ev.target.files && ev.target.files[0];
+    if (!d) return;
+    bildKlein(d, 800).then(function (b) {
+      S.firma.logo = b.url; S.firma.logoW = b.w; S.firma.logoH = b.h;
+      speichern();
+      document.getElementById('logozeile').textContent = 'Logo gesetzt (' + b.w + '×' + b.h + ') – nach dem Speichern aktiv.';
+    });
+  };
+
+  document.getElementById('e_speichern').onclick = function () {
+    F.name = document.getElementById('e_name').value.trim();
+    F.strasse = document.getElementById('e_strasse').value.trim();
+    F.plz = document.getElementById('e_plz').value.trim();
+    F.ort = document.getElementById('e_ort').value.trim();
+    F.tel = document.getElementById('e_tel').value.trim();
+    F.email = document.getElementById('e_email').value.trim();
+    F.steuernummer = document.getElementById('e_stnr').value.trim();
+    F.ustid = document.getElementById('e_ustid').value.trim();
+    F.iban = document.getElementById('e_iban').value.trim();
+    F.kleinunternehmer = document.getElementById('e_klein').checked;
+    S.satz.verrechnungssatz = document.getElementById('e_satz').value;
+    S.satz.lohn = document.getElementById('e_lohn').value;
+    S.satz.neben = document.getElementById('e_neben').value;
+    document.querySelectorAll('.e_fak').forEach(function (i) { S.faktoren[i.getAttribute('data-k')] = i.value; });
+    document.querySelectorAll('.e_zust').forEach(function (i) { S.zustand[i.getAttribute('data-z')] = i.value; });
+    S.zahlungsziel = Number(document.getElementById('e_zahl').value) || 14;
+    S.gueltig = Number(document.getElementById('e_gueltig').value) || 30;
+    S.eingerichtet = !!(F.name && S.satz.verrechnungssatz);
+    speichern();
+    alert('Gespeichert.');
+    location.hash = '#/';
+  };
+}
+
+// ---------------------------------------------------------- Router
+function route() {
+  var h = (location.hash || '#/').replace(/^#/, '');
+  var t = h.split('/').filter(Boolean);
+  if (!t.length) return viewStart();
+  if (t[0] === 'rechnungen') return viewRechnungen();
+  if (t[0] === 'objekte') return viewObjekte();
+  if (t[0] === 'objekt') return viewObjektForm(t[1] === 'neu' ? null : t[1]);
+  if (t[0] === 'neu') return viewNeu();
+  if (t[0] === 'leistungen') return viewLeistungen(t[1]);
+  if (t[0] === 'angebot') return viewAngebot(t[1]);
+  if (t[0] === 'rechnung') return viewRechnung(t[1]);
+  if (t[0] === 'einstellungen') return viewEinstellungen();
+  viewStart();
+}
+
+// Kleiner Zugang fuer Pruefungen (schadet nicht, hilft beim Testen)
+window.__ag = {
+  S: function () { return S; },
+  speichern: speichern,
+  pdfBauen: pdfBauen,
+  stunden: stundenRechnen,
+  summe: summeRechnen,
+  marge: margeBerechnen,
+  positionText: positionText,
+  sicherungErstellen: sicherungErstellen,
+  sicherungEinlesen: sicherungEinlesen
+};
+
+window.addEventListener('hashchange', route);
+window.addEventListener('load', function () {
+  route();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+});
+if (document.readyState !== 'loading') { /* schon geladen */ }
+})();
