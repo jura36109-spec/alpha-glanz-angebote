@@ -118,6 +118,7 @@ function uid() { return 'i' + Date.now().toString(36) + Math.floor(Math.random()
 
 // ============================================================ Rechnung
 var WOCHEN = 52 / 12;
+var ZUSTAND = { leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' };
 
 var DIENSTE = {
   unterhalt: { name: 'Unterhaltsreinigung' },
@@ -149,7 +150,8 @@ function satzZahl() { return Number(S.satz.verrechnungssatz) || 0; }
 function positionText(p) {
   var d = DIENSTE[p.dienst] ? DIENSTE[p.dienst].name : p.dienst;
   var f = FREQ[p.frequenz] ? FREQ[p.frequenz].text : p.frequenz;
-  var t = d + ', ' + zahlSchlank(p.flaeche) + ' m², ' + f;
+  var z = (p.zustand && p.zustand !== 'normal') ? ZUSTAND[p.zustand] : '';
+  var t = d + ', ' + zahlSchlank(p.flaeche) + ' m², ' + f + (z ? ', ' + z : '');
   if (p.frequenz !== 'e1') t += ' (monatlich)';
   if (p.pers) t += ', ' + p.pers + (p.pers === 1 ? ' Person' : ' Personen');
   return t;
@@ -281,8 +283,8 @@ function dataUrlBytes(url) {
 // ============================================================ Sicherung
 // Eine Datei mit allem: Firmendaten, Objekte, Angebote, Rechnungen, Fotos.
 // Zum Weitergeben (WhatsApp, Drive) und fuer den Geraetewechsel.
-function sicherungErstellen() {
-  return FOTOS.alle().catch(function () { return []; }).then(function (fotos) {
+function sicherungErstellen(ohneFotos) {
+  return (ohneFotos ? Promise.resolve([]) : FOTOS.alle().catch(function () { return []; })).then(function (fotos) {
     S.letzteSicherung = isoHeute();
     try { speichern(); } catch (e) {}
     var paket = { app: 'alpha-glanz-angebote', version: 1, datum: new Date().toISOString(),
@@ -702,7 +704,7 @@ function viewObjekte() {
   h += S.objekte.map(function (o) {
     return '<a class="zeile" href="#/objekt/' + E(o.id) + '">' +
       '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
-      E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div>' +
+      E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) + ' · ' + zahlSchlank(o.flaeche) + ' m²</div></div>' +
       '<div class="r">›</div></a>';
   }).join('');
   document.getElementById('app').innerHTML = h;
@@ -729,7 +731,7 @@ function viewObjektForm(id) {
     '<div class="feld"><label>Straße</label><input id="f_strasse" value="' + E(o.strasse) + '"></div>' +
     '<div class="reihe"><div class="feld"><label>PLZ</label><input id="f_plz" value="' + E(o.plz) + '" inputmode="numeric"></div>' +
     '<div class="feld"><label>Ort</label><input id="f_ort" value="' + E(o.ort) + '"></div></div>' +
-    '<div class="feld"><label>Fläche in m²</label><input id="f_flaeche" type="number" inputmode="decimal" value="' + E(o.flaeche) + '"></div>' +
+    '<div class="feld"><label>Fläche in m²</label><input id="f_flaeche" type="number" inputmode="decimal" min="0" step="0.1" value="' + E(o.flaeche) + '"></div>' +
     '<div class="feld"><label>Zustand</label><select id="f_zustand">' + zust + '</select></div>' +
     '<div class="feld"><label>Zugang</label><textarea id="f_zugang" placeholder="Schlüssel, Zeiten, Ansprechpartner">' + E(o.zugang) + '</textarea></div>' +
     '<div class="feld"><label>Notiz</label><textarea id="f_notiz">' + E(o.notiz) + '</textarea></div>' +
@@ -787,11 +789,13 @@ function viewObjektForm(id) {
 
   document.getElementById('speichern').onclick = function () {
     o.name = document.getElementById('f_name').value.trim();
+    if (!o.name) { alert('Bitte einen Namen für das Objekt eingeben.'); return; }
     o.kunde = document.getElementById('f_kunde').value.trim();
     o.strasse = document.getElementById('f_strasse').value.trim();
     o.plz = document.getElementById('f_plz').value.trim();
     o.ort = document.getElementById('f_ort').value.trim();
     o.flaeche = document.getElementById('f_flaeche').value;
+    if (o.flaeche !== '' && !(Number(o.flaeche) >= 0)) { alert('Fläche muss eine Zahl sein (nicht negativ).'); return; }
     o.zustand = document.getElementById('f_zustand').value;
     o.zugang = document.getElementById('f_zugang').value.trim();
     o.notiz = document.getElementById('f_notiz').value.trim();
@@ -825,7 +829,7 @@ function viewNeu() {
     h += S.objekte.map(function (o) {
       return '<a class="zeile" href="#/leistungen/' + E(o.id) + '">' +
         '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
-        E(o.strasse || '') + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div><div class="r">›</div></a>';
+        E(o.strasse || '') + ' · ' + zahlSchlank(o.flaeche) + ' m²</div></div><div class="r">›</div></a>';
     }).join('');
   }
   document.getElementById('app').innerHTML = h;
@@ -848,7 +852,7 @@ function viewLeistungen(objektId) {
   }
 
   var h = '<div class="karte eng"><b>' + E(o.name || 'Objekt') + '</b><br>' +
-    '<span class="klein">' + zahlDE(o.flaeche, 0) + ' m² · ' +
+    '<span class="klein">' + zahlSchlank(o.flaeche) + ' m² · ' +
     ({ leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' }[o.zustand] || 'normal') + '</span></div>';
 
   h += Object.keys(DIENSTE).map(function (k) {
@@ -859,7 +863,7 @@ function viewLeistungen(objektId) {
     return '<div class="pos" data-k="' + k + '">' +
       '<label><input type="checkbox" class="an"' + (p.an ? ' checked' : '') + '> ' + DIENSTE[k].name + '</label>' +
       '<div class="reihe" style="margin-top:10px">' +
-        '<div class="feld" style="margin:0"><label>Fläche m²</label><input class="fl" type="number" inputmode="decimal" value="' + E(p.flaeche) + '"></div>' +
+        '<div class="feld" style="margin:0"><label>Fläche m²</label><input class="fl" type="number" inputmode="decimal" min="0" step="0.1" value="' + E(p.flaeche) + '"></div>' +
         '<div class="feld" style="margin:0"><label>Frequenz</label><select class="fr">' + opt + '</select></div>' +
       '</div>' +
       '<div class="feld" style="margin:10px 0 0"><label>Personen (eingesetzt)</label><input class="pe" type="number" inputmode="numeric" min="1" value="' + (p.pers || 1) + '"></div>' +
@@ -920,6 +924,7 @@ function viewLeistungen(objektId) {
       st = Math.round(st * 100) / 100;
       var pos = {
         dienst: k, flaeche: Number(p.flaeche) || 0, frequenz: p.freq, pers: Number(p.pers) || 1,
+        zustand: o.zustand,
         stunden: st, satz: satzZahl(), preis: Math.round(st * satzZahl() * 100) / 100
       };
       pos.text = positionText(pos);
@@ -986,7 +991,7 @@ function rabattHtml(a) {
     .filter(function (x) { return x > 0 && x <= 100; });
   return '<div class="karte"><h3>Rabatt</h3>' +
     '<div class="reihe">' +
-      '<div class="feld"><label>Rabatt %</label><input id="rb_proz" type="number" inputmode="decimal" value="' + (Number(r.prozent) || '') + '"></div>' +
+      '<div class="feld"><label>Rabatt %</label><input id="rb_proz" type="number" inputmode="decimal" min="0" max="100" value="' + (Number(r.prozent) || '') + '"></div>' +
       '<div class="feld"><label>Grund (steht auf dem Angebot)</label><input id="rb_text" value="' + E(r.text || '') + '" placeholder="z. B. Glückstag"></div>' +
     '</div>' +
     '<div class="reiter">' + vorschlaege.map(function (p) {
@@ -1177,9 +1182,9 @@ function viewEinstellungen() {
 
   h += '<div class="karte"><h3>Meine Zahlen</h3>' +
     '<p class="klein">Diese Zahlen trägt der Betrieb selbst ein. Nichts ist fest eingebaut.</p>' +
-    '<div class="feld"><label>Verrechnungssatz pro Stunde (€)</label><input id="e_satz" type="number" inputmode="decimal" value="' + E(S.satz.verrechnungssatz) + '"></div>' +
-    '<div class="feld"><label>Lohn pro Stunde (€)</label><input id="e_lohn" type="number" inputmode="decimal" value="' + E(S.satz.lohn) + '"></div>' +
-    '<div class="feld"><label>Material, Fahrt, Verwaltung (% auf Lohn)</label><input id="e_neben" type="number" inputmode="decimal" value="' + E(S.satz.neben) + '"></div>' +
+    '<div class="feld"><label>Verrechnungssatz pro Stunde (€)</label><input id="e_satz" type="number" inputmode="decimal" min="0" step="0.01" value="' + E(S.satz.verrechnungssatz) + '"></div>' +
+    '<div class="feld"><label>Lohn pro Stunde (€)</label><input id="e_lohn" type="number" inputmode="decimal" min="0" step="0.01" value="' + E(S.satz.lohn) + '"></div>' +
+    '<div class="feld"><label>Material, Fahrt, Verwaltung (% auf Lohn)</label><input id="e_neben" type="number" inputmode="decimal" min="0" step="0.01" value="' + E(S.satz.neben) + '"></div>' +
     '</div>';
 
   h += '<div class="karte"><h3>Faktoren (Minuten pro m²)</h3>' +
@@ -1191,12 +1196,12 @@ function viewEinstellungen() {
 
   h += '<div class="karte"><h3>Zustand (Faktor)</h3><div class="reihe">' +
     Object.keys(S.zustand).map(function (z) {
-      return '<div class="feld"><label>' + E(z) + '</label><input class="e_zust" data-z="' + E(z) + '" type="number" inputmode="decimal" step="0.05" value="' + E(S.zustand[z]) + '"></div>';
+      return '<div class="feld"><label>' + E(ZUSTAND[z] || z) + '</label><input class="e_zust" data-z="' + E(z) + '" type="number" inputmode="decimal" step="0.05" min="0" value="' + E(S.zustand[z]) + '"></div>';
     }).join('') + '</div></div>';
 
   h += '<div class="karte"><h3>Angebot & Rechnung</h3><div class="reihe">' +
-    '<div class="feld"><label>Zahlungsziel (Tage)</label><input id="e_zahl" type="number" inputmode="numeric" value="' + E(S.zahlungsziel) + '"></div>' +
-    '<div class="feld"><label>Angebot gültig (Tage)</label><input id="e_gueltig" type="number" inputmode="numeric" value="' + E(S.gueltig) + '"></div>' +
+    '<div class="feld"><label>Zahlungsziel (Tage)</label><input id="e_zahl" type="number" inputmode="numeric" min="1" value="' + E(S.zahlungsziel) + '"></div>' +
+    '<div class="feld"><label>Angebot gültig (Tage)</label><input id="e_gueltig" type="number" inputmode="numeric" min="1" value="' + E(S.gueltig) + '"></div>' +
     '</div></div>';
 
   h += '<div class="karte"><h3>Rabatte</h3>' +
@@ -1207,6 +1212,9 @@ function viewEinstellungen() {
   h += '<div class="karte"><h3>Sicherung</h3>' +
     '<p class="klein">Alles in einer Datei: Firmendaten, Objekte, Angebote, Rechnungen, Fotos. ' +
     'Zum Aufbewahren, Weitergeben oder für ein neues Handy.</p>' +
+    '<p class="klein"><b>Hinweis:</b> Die Datei enthält auch Zugangsdaten (Schlüssel, Zeiten) und ' +
+    'Kundenfotos im Klartext — nur an vertrauenswürdige Empfänger weitergeben.</p>' +
+    '<div class="feld"><label style="text-transform:none;font-size:15px;color:var(--ink)"><input type="checkbox" id="e_ohnefotos" style="width:22px;height:22px;vertical-align:-4px"> ohne Fotos sichern</label></div>' +
     '<button class="knopf hell" id="e_sicherung">Sicherung erstellen</button>' +
     '<label class="knopf hell" for="e_einlesen">Sicherung einlesen</label>' +
     '<input type="file" id="e_einlesen" accept="application/json,.json" style="display:none">' +
@@ -1218,7 +1226,8 @@ function viewEinstellungen() {
   document.getElementById('app').innerHTML = h;
 
   document.getElementById('e_sicherung').onclick = function () {
-    sicherungErstellen().then(function (text) { sicherungTeilen(text); });
+    var of = document.getElementById('e_ohnefotos');
+    sicherungErstellen(!!(of && of.checked)).then(function (text) { sicherungTeilen(text); });
   };
 
   document.getElementById('e_einlesen').onchange = function (ev) {
@@ -1269,13 +1278,16 @@ function viewEinstellungen() {
     F.ustid = document.getElementById('e_ustid').value.trim();
     F.iban = document.getElementById('e_iban').value.trim();
     F.kleinunternehmer = document.getElementById('e_klein').checked;
+    if (F.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(F.email)) { alert('Die E-Mail-Adresse sieht nicht richtig aus.'); return; }
+    if (F.plz && !/^\d{5}$/.test(F.plz)) { alert('Die PLZ muss aus 5 Ziffern bestehen.'); return; }
+    if (F.iban && !ibanOk(F.iban)) { alert('Die IBAN stimmt nicht (Prüfziffer). Bitte prüfen.'); return; }
     S.satz.verrechnungssatz = String(satzV);
     S.satz.lohn = String(lohnV);
     S.satz.neben = String(nebenV);
     document.querySelectorAll('.e_fak').forEach(function (i) { S.faktoren[i.getAttribute('data-k')] = i.value; });
     document.querySelectorAll('.e_zust').forEach(function (i) { S.zustand[i.getAttribute('data-z')] = i.value; });
-    S.zahlungsziel = Number(document.getElementById('e_zahl').value) || 14;
-    S.gueltig = Number(document.getElementById('e_gueltig').value) || 30;
+    S.zahlungsziel = Math.max(1, Math.round(Number(document.getElementById('e_zahl').value) || 14));
+    S.gueltig = Math.max(1, Math.round(Number(document.getElementById('e_gueltig').value) || 30));
     S.rabattVorschlaege = document.getElementById('e_rabatt').value.trim() || '5, 10, 15';
     S.eingerichtet = !!(F.name && Number(S.satz.verrechnungssatz) > 0);
     speichern();
@@ -1324,8 +1336,8 @@ function route() {
   viewStart();
 }
 
-// Kleiner Zugang fuer Pruefungen (schadet nicht, hilft beim Testen)
-window.__ag = {
+// Kleiner Zugang fuer Pruefungen — nur lokal (127.0.0.1 / localhost), nicht in der Live-App
+if (/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) window.__ag = {
   S: function () { return S; },
   speichern: speichern,
   pdfBauen: pdfBauen,
