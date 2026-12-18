@@ -1,5 +1,5 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v8';
+var CACHE = 'ag-angebote-v9';
 var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest',
                './icons/icon-192.png', './icons/icon-512.png'];
 
@@ -19,18 +19,36 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   var url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
-  e.respondWith(
-    caches.match(e.request).then(function (r) {
-      if (r) return r;
-      return fetch(e.request).then(function (ant) {
-        if (ant && ant.ok) {                    // nur gute Antworten cachen
+
+  // HTML: erst Netz (Updates kommen sofort an), sonst Cache
+  if (e.request.mode === 'navigate') {
+    e.respondWith(
+      fetch(e.request).then(function (ant) {
+        if (ant && ant.ok) {
           var kopie = ant.clone();
-          caches.open(CACHE).then(function (c) { c.put(e.request, kopie); });
+          e.waitUntil(caches.open(CACHE).then(function (c) { return c.put('./index.html', kopie); }));
         }
         return ant;
       }).catch(function () {
-        if (e.request.mode === 'navigate') return caches.match('./index.html');
-        return new Response('', { status: 504, statusText: 'offline' });
+        return caches.match('./index.html').then(function (r) { return r || caches.match('./'); });
+      })
+    );
+    return;
+  }
+
+  // App-Dateien: aus dem Cache, parallel im Hintergrund auffrischen
+  e.respondWith(
+    caches.match(e.request).then(function (r) {
+      var netz = fetch(e.request).then(function (ant) {
+        if (ant && ant.ok) {
+          var kopie = ant.clone();
+          e.waitUntil(caches.open(CACHE).then(function (c) { return c.put(e.request, kopie); }));
+        }
+        return ant;
+      }).catch(function () { return null; });
+      if (r) { e.waitUntil(netz); return r; }
+      return netz.then(function (ant) {
+        return ant || new Response('', { status: 504, statusText: 'offline' });
       });
     })
   );
