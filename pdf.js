@@ -40,6 +40,11 @@
     return sum / 1000 * groesse / PT;
   }
 
+  // Zeichen ausserhalb von WinAnsi, die wir ersetzen koennen (Tuerkisch, Polnisch, ...)
+  var ERSATZ = { 286:'G',287:'g',304:'I',305:'i',321:'L',322:'l',346:'C',347:'c',350:'S',351:'s',
+                 352:'S',353:'s',377:'Z',378:'z',379:'Z',380:'z',323:'n',324:'N',261:'c',263:'C',
+                 281:'E',282:'e',330:'O',331:'o',362:'U',363:'u' };
+
   // Zeichen fuer WinAnsi (PDF-Standardkodierung) sichern
   function winansi(s) {
     var out = '', i, c, ch;
@@ -62,6 +67,7 @@
         if (ch === '(' || ch === ')' || ch === '\\') out += '\\' + ch;
         else out += ch;
       } else if (c < 256) out += '\\' + c.toString(8).padStart(3, '0');
+      else if (ERSATZ[c]) out += ERSATZ[c];      // Şahin -> Sahin statt Fragezeichen
       else out += '?';
     }
     return out;
