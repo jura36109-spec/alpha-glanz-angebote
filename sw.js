@@ -1,5 +1,5 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v6';
+var CACHE = 'ag-angebote-v7';
 var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest',
                './icons/icon-192.png', './icons/icon-512.png'];
 
@@ -17,14 +17,21 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
+  var url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;
   e.respondWith(
     caches.match(e.request).then(function (r) {
       if (r) return r;
       return fetch(e.request).then(function (ant) {
-        var kopie = ant.clone();
-        caches.open(CACHE).then(function (c) { c.put(e.request, kopie); });
+        if (ant && ant.ok) {                    // nur gute Antworten cachen
+          var kopie = ant.clone();
+          caches.open(CACHE).then(function (c) { c.put(e.request, kopie); });
+        }
         return ant;
-      }).catch(function () { return caches.match('./index.html'); });
+      }).catch(function () {
+        if (e.request.mode === 'navigate') return caches.match('./index.html');
+        return new Response('', { status: 504, statusText: 'offline' });
+      });
     })
   );
 });

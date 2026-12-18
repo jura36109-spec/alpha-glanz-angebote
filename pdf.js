@@ -34,7 +34,7 @@
     for (i = 0; i < str.length; i++) {
       c = str.charCodeAt(i);
       if (c >= 32 && c <= 126) sum += tab[c - 32];
-      else if (c === 0xE4 || c === 0xF6 || c === 0xFC || c === 0xC4 || c === 0xD6 || c === 0xDC) sum += 667;
+      else if (c === 0xE4 || c === 0xF6 || c === 0xFC || c === 0xC4 || c === 0xD6 || c === 0xDC) sum += 556;
       else sum += 556;
     }
     return sum / 1000 * groesse / PT;
@@ -73,6 +73,13 @@
     for (var i = 0; i < woerter.length; i++) {
       var w = woerter[i];
       if (!w) continue;
+      while (breiteMm(w, groesse, fett) > maxBreite && w.length > 1) {   // ueberlanges Wort hart trennen
+        var n = w.length;
+        while (n > 1 && breiteMm(w.slice(0, n), groesse, fett) > maxBreite) n--;
+        if (zeile) { zeilen.push(zeile); zeile = ''; }
+        zeilen.push(w.slice(0, n));
+        w = w.slice(n);
+      }
       var versuch = zeile ? zeile + ' ' + w : w;
       if (breiteMm(versuch, groesse, fett) <= maxBreite || !zeile) zeile = versuch;
       else { zeilen.push(zeile); zeile = w; }
