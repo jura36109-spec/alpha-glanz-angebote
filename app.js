@@ -26,11 +26,32 @@ function frisch() {
     logos: {},
     objekte: [], angebote: [], rechnungen: [],
     zaehler: { angebot: {}, rechnung: {}, storno: {} },
-    letzteSicherung: null
+    letzteSicherung: null,
+    rev: 0
   };
 }
 
+var WOCHEN = 52 / 12;
+var ZUSTAND = { leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' };
+
+var DIENSTE = {
+  unterhalt: { name: 'Unterhaltsreinigung' },
+  grund:     { name: 'Grundreinigung' },
+  glas:      { name: 'Glasreinigung' },
+  treppe:    { name: 'Treppenhausreinigung' }
+};
+
+var FREQ = {
+  w1: { text: '1× pro Woche', wochen: 1 },
+  w2: { text: '2× pro Woche', wochen: 2 },
+  w3: { text: '3× pro Woche', wochen: 3 },
+  w5: { text: '5× pro Woche', wochen: 5 },
+  e1: { text: 'einmalig', wochen: 0 }
+};
+
 var S, LADEFEHLER = null;
+var VERWORFEN = 0, LADEWARNUNG = '';
+var schmutzig = false;   // wurde in ein Formular getippt? -> nicht automatisch neu laden
 (function () {
   var roh = null;
   try { roh = localStorage.getItem(KEY); }
@@ -40,6 +61,10 @@ var S, LADEFEHLER = null;
     var p = JSON.parse(roh);
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Daten sind kein Objekt.');
     S = datenPruefen(p);
+    if (VERWORFEN > 0) {
+      try { localStorage.setItem(KEY + '-defekt-' + Date.now(), roh); } catch (e2) {}
+      LADEWARNUNG = VERWORFEN + ' Belege waren beschaedigt und wurden nicht geladen. Der alte Stand liegt als Kopie in den Einstellungen.';
+    }
   } catch (e) {
     try { localStorage.setItem(KEY + '-defekt-' + Date.now(), roh); } catch (e2) {}
     LADEFEHLER = String(e && e.message || e);
@@ -58,7 +83,11 @@ var S, LADEFEHLER = null;
   if (S.agb.an === undefined) S.agb.an = false;
   if (!S.logos || typeof S.logos !== 'object') S.logos = {};
   logoUmzug();
-  } catch (e) { S = frisch(); }
+  } catch (e) {
+    try { localStorage.setItem(KEY + '-defekt-' + Date.now(), localStorage.getItem(KEY) || ''); } catch (e2) {}
+    LADEFEHLER = String(e && e.message || e);
+    S = frisch();
+  }
 })();
 
 function speichern() {
@@ -67,8 +96,28 @@ function speichern() {
       'Bitte auf der Startseite „Neu anfangen“ waehlen.');
     return false;
   }
-  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
-  catch (e) { alert('Speichern fehlgeschlagen (Speicher voll?): ' + e); return false; }
+  try {
+    // Hat ein anderer Tab inzwischen gespeichert? Dann nicht blind ueberschreiben.
+    var roh = localStorage.getItem(KEY);
+    if (roh) {
+      var alt = null;
+      try { alt = JSON.parse(roh); } catch (e) {}
+      if (!alt || typeof alt !== 'object') {
+        try { localStorage.setItem(KEY + '-defekt-' + Date.now(), roh); } catch (e2) {}
+      } else {
+        var altRev = (typeof alt.rev === 'number') ? alt.rev : 0;
+        if (altRev !== (S.rev || 0)) {
+          alert('Die Daten wurden in einem anderen Tab geaendert. Bitte die Seite neu laden – nicht gespeicherte Eingaben vorher notieren.');
+          return false;
+        }
+      }
+    }
+    var altRevJ = S.rev || 0;
+    S.rev = altRevJ + 1;
+    try { localStorage.setItem(KEY, JSON.stringify(S)); }
+    catch (e) { S.rev = altRevJ; throw e; }
+    return true;
+  } catch (e) { alert('Speichern fehlgeschlagen (Speicher voll?): ' + e); return false; }
 }
 
 // ============================================================ Helfer
@@ -91,11 +140,25 @@ function logoBild(id) {
   if (String(id).indexOf('data:') === 0) return bildOk(id) ? id : null;
   return (S.logos && bildOk(S.logos[id])) ? S.logos[id] : null;
 }
+function logosAufraeumen() {
+  if (!S.logos) return;
+  var braucht = {};
+  if (S.firma.logo) braucht[S.firma.logo] = 1;
+  (S.angebote || []).forEach(function (a) { if (a.firma && a.firma.logo) braucht[a.firma.logo] = 1; });
+  (S.rechnungen || []).forEach(function (r) { if (r.firma && r.firma.logo) braucht[r.firma.logo] = 1; });
+  Object.keys(S.logos).forEach(function (k) { if (!braucht[k]) delete S.logos[k]; });
+}
+function neueLogoId() {
+  var id;
+  do { id = 'l' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
+  while (S.logos && S.logos[id]);
+  return id;
+}
 function logoUmzug() {
   if (!S.logos || typeof S.logos !== 'object') S.logos = {};
   function kennung(url) {
     for (var k in S.logos) if (S.logos[k] === url) return k;
-    var id = 'l' + Object.keys(S.logos).length + '-' + uid().slice(1, 6);
+    var id = neueLogoId();
     S.logos[id] = url;
     return id;
   }
@@ -112,6 +175,7 @@ function logoUmzug() {
 function ibanOk(iban) {
   var s = String(iban || '').replace(/\s+/g, '').toUpperCase();
   if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+  if (s.slice(0, 2) === 'DE' && s.length !== 22) return false;
   var r = s.slice(4) + s.slice(0, 4), n = '', i, c;
   for (i = 0; i < r.length; i++) {
     c = r.charCodeAt(i);
@@ -130,15 +194,18 @@ function kurz(t, max) {
 }
 function euro(n) {
   if (n === '' || n == null || isNaN(n)) return '–';
-  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+  var v = Number(n); if (v === 0) v = 0;
+  return v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
 }
 function euroZahl(n) {
   if (n == null || isNaN(n)) return '0,00';
-  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  var v = Number(n); if (v === 0) v = 0;
+  return v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function zahlDE(n, d) {
   if (n == null || isNaN(n)) return '0';
-  return Number(n).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+  var v = Number(n); if (v === 0) v = 0;
+  return v.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 function isoHeute() {
   var d = new Date();
@@ -165,24 +232,6 @@ function plusTage(iso, tage) {
 function uid() { return 'i' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
 
 // ============================================================ Rechnung
-var WOCHEN = 52 / 12;
-var ZUSTAND = { leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' };
-
-var DIENSTE = {
-  unterhalt: { name: 'Unterhaltsreinigung' },
-  grund:     { name: 'Grundreinigung' },
-  glas:      { name: 'Glasreinigung' },
-  treppe:    { name: 'Treppenhausreinigung' }
-};
-
-var FREQ = {
-  w1: { text: '1× pro Woche', wochen: 1 },
-  w2: { text: '2× pro Woche', wochen: 2 },
-  w3: { text: '3× pro Woche', wochen: 3 },
-  w5: { text: '5× pro Woche', wochen: 5 },
-  e1: { text: 'einmalig', wochen: 0 }
-};
-
 function stundenRechnen(dienst, flaeche, frequenz, zustand) {
   var f = Number(S.faktoren[dienst]) || 0;
   var z = Number(S.zustand[zustand || 'normal']) || 1;
@@ -213,16 +262,18 @@ function einsatzMinuten(dienst, flaeche, frequenz, zustand, pers) {
   return proEinsatz * 60 / Math.max(1, Number(pers) || 1);
 }
 
-function margeBerechnen(positionen, rabattProzent) {
-  var h = 0, umsatz = 0, personal = 0;
+function margeBerechnen(positionen, rabattProzent, kalk) {
+  var h = 0, personal = 0;
+  var lohnSatz = (kalk && kalk.lohn != null) ? Number(kalk.lohn) : (Number(S.satz.lohn) || 0);
+  var nebenSatz = (kalk && kalk.neben != null) ? Number(kalk.neben) : (Number(S.satz.neben) || 0);
   (positionen || []).forEach(function (p) {
     h += Number(p.stunden) || 0;
-    umsatz += Number(p.preis) || 0;
-    personal += (Number(p.stunden) || 0) * (Number(S.satz.lohn) || 0);
+    personal += (Number(p.stunden) || 0) * lohnSatz;
   });
-  var rabatt = umsatz * (Number(rabattProzent) || 0) / 100;
-  var netto = umsatz - rabatt;
-  var neben = personal * (Number(S.satz.neben) || 0) / 100;
+  var su = summeRechnen(positionen, true, rabattProzent);
+  var rabatt = su.rabatt;
+  var netto = su.nachRabatt;
+  var neben = personal * nebenSatz / 100;
   var kosten = personal + neben;
   var bleibt = netto - kosten;
   return {
@@ -334,6 +385,19 @@ function dataUrlBytes(url) {
 // ============================================================ Sicherung
 // Eine Datei mit allem: Firmendaten, Objekte, Angebote, Rechnungen, Fotos.
 // Zum Weitergeben (WhatsApp, Drive) und fuer den Geraetewechsel.
+function vorherKopie(inhalt) {
+  try { localStorage.setItem(KEY + '-vorher-' + Date.now(), inhalt); } catch (e) { throw e; }
+  try {
+    var ks = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(KEY + '-vorher-') === 0) ks.push(k);
+    }
+    ks.sort();
+    while (ks.length > 3) { localStorage.removeItem(ks.shift()); }
+  } catch (e2) {}
+}
+
 function sicherungErstellen(ohneFotos) {
   function gebrauchteFotos() {
     var ids = {};
@@ -343,18 +407,48 @@ function sicherungErstellen(ohneFotos) {
     });
   }
   return (ohneFotos ? Promise.resolve([]) : gebrauchteFotos()).then(function (fotos) {
+    try {
+      var roh = localStorage.getItem(KEY);
+      if (roh) {
+        var alt = JSON.parse(roh);
+        if (alt && typeof alt.rev === 'number' && alt.rev !== (S.rev || 0)) {
+          var ek = new Error('Die Daten wurden in einem anderen Tab geaendert. Bitte die Seite neu laden.');
+          ek.konflikt = true;
+          throw ek;
+        }
+      }
+    } catch (e0) { if (e0 && e0.konflikt) throw e0; }
     var paket = { app: 'alpha-glanz-angebote', version: 1, datum: new Date().toISOString(),
-                  daten: S, fotos: fotos || [] };
+                  daten: Object.assign({}, S, { letzteSicherung: isoHeute() }), fotos: fotos || [] };
     return JSON.stringify(paket);
   });
 }
 
 function fotosAufraeumen() {
+  if (LADEFEHLER) return;                 // bei beschaedigten Daten nichts loeschen
   try {
+    var roh = localStorage.getItem(KEY);
+    if (!roh) return;
     var gebraucht = {};
-    S.objekte.forEach(function (o) { (o.fotos || []).forEach(function (f) { gebraucht[f] = 1; }); });
+    function sammle(x) {
+      if (!x || typeof x !== 'object') return;
+      (x.objekte || []).forEach(function (o) { (o.fotos || []).forEach(function (f) { gebraucht[f] = 1; }); });
+    }
+    try { sammle(JSON.parse(roh)); } catch (e1) { return; }   // unlesbar -> nichts loeschen
+    try {
+      for (var ki = 0; ki < localStorage.length; ki++) {
+        var kk = localStorage.key(ki);
+        if (kk && (kk.indexOf(KEY + '-vorher') === 0 || kk.indexOf(KEY + '-defekt-') === 0)) {
+          try { sammle(JSON.parse(localStorage.getItem(kk) || 'null')); } catch (e2) {}
+        }
+      }
+    } catch (e3) {}
     FOTOS.alle().then(function (alle) {
-      (alle || []).forEach(function (f) { if (!gebraucht[f.id]) FOTOS.loeschen(f.id).catch(function () {}); });
+      var jetzt = Date.now();
+      (alle || []).forEach(function (f) {
+        // nur aeltere Waisen loeschen (juengere koennen zu einem anderen Tab gehoeren)
+        if (!gebraucht[f.id] && (!f.t || jetzt - f.t > 86400000)) FOTOS.loeschen(f.id).catch(function () {});
+      });
     }).catch(function () {});
   } catch (e) {}
 }
@@ -381,6 +475,32 @@ function sicherungTeilen(text) {
   return Promise.resolve(herunterladen());
 }
 
+function zaehlerMergen(daten) {
+  var alt = S.zaehler || {};
+  if (!daten.zaehler) daten.zaehler = { angebot: {}, rechnung: {}, storno: {} };
+  ['angebot', 'rechnung', 'storno'].forEach(function (art) {
+    var q = alt[art] || {};
+    if (!daten.zaehler[art]) daten.zaehler[art] = {};
+    for (var j in q) {
+      daten.zaehler[art][j] = Math.max(daten.zaehler[art][j] || 0, Number(q[j]) || 0);
+    }
+  });
+  return daten;
+}
+
+function rabattVorschlaegeOk(s) {
+  s = String(s || '').trim();
+  if (!s) return false;
+  var mitStrich = s.indexOf(';') >= 0;
+  var teile = mitStrich ? s.split(';') : s.split(',');
+  for (var i = 0; i < teile.length; i++) {
+    var t = teile[i].trim();
+    if (!t) continue;
+    if (!(mitStrich ? /^\d+([.,]\d+)?$/ : /^\d+$/).test(t)) return false;
+  }
+  return true;
+}
+
 function datenPruefen(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('Sicherung ohne Daten.');
   function txt(v, max) {
@@ -402,9 +522,14 @@ function datenPruefen(d) {
   }
   function posPruefen(x) {
     if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    if (!DIENSTE[x.dienst]) return null;                              // unbekannte Leistung verwerfen
+    var prX = Number(x.preis) || 0, stX = Number(x.stunden) || 0, saX = Number(x.satz) || 0;
+    if (Math.abs(prX - stX * saX) > Math.max(0.01, 0.005 * saX + 0.01)) return null;
     return {
-      dienst: txt(x.dienst, 40), flaeche: zahl(x.flaeche, 0, 0, 1e8), frequenz: txt(x.frequenz, 10),
-      pers: Math.max(1, Math.round(zahl(x.pers, 1, 1, 999))), zustand: txt(x.zustand, 20) || 'normal',
+      dienst: x.dienst, flaeche: zahl(x.flaeche, 0, 0, 1e8),
+      frequenz: FREQ[x.frequenz] ? x.frequenz : 'e1',
+      pers: Math.max(1, Math.round(zahl(x.pers, 1, 1, 999))),
+      zustand: (x.zustand === 'leicht' || x.zustand === 'stark') ? x.zustand : 'normal',
       stunden: zahl(x.stunden, 0, 0, 1e8), satz: zahl(x.satz, 0, 0, 1e6), preis: zahl(x.preis, 0, 0, 1e9),
       text: txt(x.text, 500)
     };
@@ -423,15 +548,22 @@ function datenPruefen(d) {
   function belegPruefen(x, art) {
     if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
     if (typeof x.id !== 'string' || !x.id) return null;
+    var rohePos = Array.isArray(x.positionen) ? x.positionen : [];
+    var pos = rohePos.map(posPruefen).filter(Boolean);
+    if (!pos.length) return null;                                     // Beleg ohne Positionen
+    if (rohePos.length && pos.length < rohePos.length) return null;   // kaputte Position -> ganzer Beleg weg
     var b = {
       id: x.id, nummer: txt(x.nummer, 60) || '-', datum: isoDatum(x.datum) || isoHeute(),
       kunde: kundePruefen(x.kunde),
-      positionen: Array.isArray(x.positionen) ? x.positionen.map(posPruefen).filter(Boolean) : [],
+      positionen: pos,
       rabatt: (x.rabatt && typeof x.rabatt === 'object') ?
         { prozent: zahl(x.rabatt.prozent, 0, 0, 100), text: txt(x.rabatt.text, 200) } : { prozent: 0, text: '' },
       firma: firmaPruefen(x.firma),
       zahlungsziel: Math.max(1, Math.round(zahl(x.zahlungsziel, 14, 1, 365))),
-      agb: { an: !!(x.agb && x.agb.an), text: txt(x.agb && x.agb.text, 20000) }
+      agb: { an: !!(x.agb && x.agb.an), text: txt(x.agb && x.agb.text, 20000) },
+      kalk: (x.kalk && typeof x.kalk === 'object' && x.kalk.lohn != null && x.kalk.neben != null &&
+             isFinite(Number(x.kalk.lohn)) && isFinite(Number(x.kalk.neben))) ?
+        { lohn: zahl(x.kalk.lohn, 0, 0, 1e6), neben: zahl(x.kalk.neben, 0, 0, 1000) } : null
     };
     if (art === 'angebot') {
       b.gueltigBis = isoDatum(x.gueltigBis);
@@ -441,7 +573,7 @@ function datenPruefen(d) {
       b.faelligAm = isoDatum(x.faelligAm);
       b.angebotId = txt(x.angebotId, 80);
       if (isoDatum(x.storniert)) b.storniert = isoDatum(x.storniert);
-      if (typeof x.stornoNummer === 'string' && /^S-\d{4}-\d+$/.test(x.stornoNummer)) b.stornoNummer = x.stornoNummer;
+      if (typeof x.stornoNummer === 'string' && /^S-\d{4}-\d{1,6}$/.test(x.stornoNummer)) b.stornoNummer = x.stornoNummer;
     }
     return b;
   }
@@ -453,24 +585,32 @@ function datenPruefen(d) {
       plz: txt(x.plz, 20), ort: txt(x.ort, 200), flaeche: txt(x.flaeche, 20),
       zustand: (x.zustand === 'leicht' || x.zustand === 'stark') ? x.zustand : 'normal',
       zugang: txt(x.zugang, 2000), notiz: txt(x.notiz, 2000),
-      fotos: Array.isArray(x.fotos) ? x.fotos.filter(function (f) { return typeof f === 'string' && f; }).slice(0, 200) : []
+      fotos: Array.isArray(x.fotos) ? x.fotos.filter(function (f) {
+        return typeof f === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(f);
+      }).slice(0, 200) : []
     };
   }
 
+  VERWORFEN = 0;
   var out = frisch();
   out.firma = firmaPruefen(d.firma);
   var ds = (d.satz && typeof d.satz === 'object') ? d.satz : {};
-  for (var k in out.satz) out.satz[k] = txt(ds[k], 20);
+  for (var k in out.satz) {
+    var sv = Number(String(ds[k] == null ? '' : ds[k]).replace(',', '.'));
+    out.satz[k] = (String(ds[k] == null ? '' : ds[k]).trim() !== '' && isFinite(sv)) ?
+      String(Math.round(sv * 100) / 100) : '';
+  }
   var dfa = (d.faktoren && typeof d.faktoren === 'object') ? d.faktoren : {};
   for (k in out.faktoren) { var vf = Number(dfa[k]); if (isFinite(vf) && vf > 0) out.faktoren[k] = vf; }
   var dzu = (d.zustand && typeof d.zustand === 'object') ? d.zustand : {};
   for (k in out.zustand) { var vz = Number(dzu[k]); if (isFinite(vz) && vz > 0) out.zustand[k] = vz; }
   out.zahlungsziel = Math.max(1, Math.round(zahl(d.zahlungsziel, 14, 1, 365)));
   out.gueltig = Math.max(1, Math.round(zahl(d.gueltig, 30, 1, 365)));
-  out.rabattVorschlaege = txt(d.rabattVorschlaege, 200) || '5, 10, 15';
+  out.rabattVorschlaege = rabattVorschlaegeOk(txt(d.rabattVorschlaege, 200)) ? txt(d.rabattVorschlaege, 200) : '5, 10, 15';
   out.agb = { an: !!(d.agb && d.agb.an), text: txt(d.agb && d.agb.text, 20000) };
-  out.eingerichtet = !!d.eingerichtet;
+  out.eingerichtet = !!d.eingerichtet && Number(out.satz.verrechnungssatz) > 0;
   out.letzteSicherung = isoDatum(d.letzteSicherung) || null;
+  out.rev = Math.max(0, Math.round(zahl(d.rev, 0, 0, 1e9)));
 
   // Logo-Bibliothek: Bilder einmal, Belege tragen nur die Kennung
   out.logos = {};
@@ -480,9 +620,15 @@ function datenPruefen(d) {
     }
   }
 
+  function belege(arr, art) {
+    if (!Array.isArray(arr)) return [];
+    var raus = [];
+    arr.forEach(function (x) { var b = belegPruefen(x, art); if (b) raus.push(b); else VERWORFEN++; });
+    return raus;
+  }
   out.objekte = Array.isArray(d.objekte) ? d.objekte.map(objektPruefen).filter(Boolean) : [];
-  out.angebote = Array.isArray(d.angebote) ? d.angebote.map(function (x) { return belegPruefen(x, 'angebot'); }).filter(Boolean) : [];
-  out.rechnungen = Array.isArray(d.rechnungen) ? d.rechnungen.map(function (x) { return belegPruefen(x, 'rechnung'); }).filter(Boolean) : [];
+  out.angebote = belege(d.angebote, 'angebot');
+  out.rechnungen = belege(d.rechnungen, 'rechnung');
 
   // Zaehler nie kleiner als die hoechste Nummer, die wirklich in den Belegen steht
   out.zaehler = { angebot: {}, rechnung: {}, storno: {} };
@@ -495,14 +641,14 @@ function datenPruefen(d) {
     });
   }
   out.angebote.forEach(function (a) {
-    var m = /^A-(\d{4})-(\d+)$/.exec(a.nummer || '');
-    if (m) out.zaehler.angebot[m[1]] = Math.max(out.zaehler.angebot[m[1]] || 0, Number(m[2]));
+    var m = /^A-(\d{4})-(\d{1,6})$/.exec(a.nummer || '');
+    if (m) out.zaehler.angebot[m[1]] = Math.max(out.zaehler.angebot[m[1]] || 0, Math.min(Number(m[2]), 99999));
   });
   out.rechnungen.forEach(function (r) {
-    var m = /^(\d{4})-(\d+)$/.exec(r.nummer || '');
-    if (m) out.zaehler.rechnung[m[1]] = Math.max(out.zaehler.rechnung[m[1]] || 0, Number(m[2]));
-    var st = /^S-(\d{4})-(\d+)$/.exec(r.stornoNummer || '');
-    if (st) out.zaehler.storno[st[1]] = Math.max(out.zaehler.storno[st[1]] || 0, Number(st[2]));
+    var m = /^(\d{4})-(\d{1,6})$/.exec(r.nummer || '');
+    if (m) out.zaehler.rechnung[m[1]] = Math.max(out.zaehler.rechnung[m[1]] || 0, Math.min(Number(m[2]), 99999));
+    var st = /^S-(\d{4})-(\d{1,6})$/.exec(r.stornoNummer || '');
+    if (st) out.zaehler.storno[st[1]] = Math.max(out.zaehler.storno[st[1]] || 0, Math.min(Number(st[2]), 99999));
   });
   return out;
 }
@@ -515,40 +661,72 @@ function sicherungEinlesen(text) {
   }
   if (Number(paket.version) > 1) throw new Error('Die Sicherung stammt aus einer neueren Version.');
   var daten = datenPruefen(paket.daten);
-  var vorher = JSON.stringify(S);
-  try { localStorage.setItem(KEY + '-vorher', vorher); } catch (e) {}
-  S = daten;
-  if (!speichern()) { S = JSON.parse(vorher); throw new Error('Speichern fehlgeschlagen.'); }
+  if (VERWORFEN > 0 && !confirm(VERWORFEN + ' Belege in der Sicherung sind beschaedigt und wuerden verworfen. Trotzdem einlesen?')) {
+    throw new Error('Abgebrochen – es wurde nichts geaendert.');
+  }
+  zaehlerMergen(daten);
 
-  // Alte Fotos weg, dann die gueltigen aus der Sicherung (mit Obergrenze)
   var fotos = Array.isArray(paket.fotos) ? paket.fotos.filter(function (f) {
     return f && typeof f.id === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(f.id) &&
       bildOk(f.url) && f.url.length < 1500000;
   }).slice(0, 500) : [];
+  var ok = 0, fehl = 0, geschrieben = [], altMap = {};
+
   return FOTOS.alle().then(function (alt) {
-    return Promise.all((alt || []).map(function (f) { return FOTOS.loeschen(f.id).catch(function () {}); }));
-  }).catch(function () {}).then(function () {
-    var ok = 0;
+    (alt || []).forEach(function (f) { altMap[f.id] = f; });
     return Promise.all(fotos.map(function (f) {
+      if (altMap[f.id] && altMap[f.id].url === f.url) { ok++; return null; }   // schon da
       var bild = { id: f.id, url: f.url, w: Math.max(0, Number(f.w) || 0), h: Math.max(0, Number(f.h) || 0),
-                   name: String(f.name || '').slice(0, 200) };
-      return FOTOS.legen(bild).then(function () { ok++; }).catch(function () {});
-    })).then(function () { return ok; });
+                   name: String(f.name || '').slice(0, 200), t: Date.now() };
+      return FOTOS.legen(bild).then(function () { ok++; geschrieben.push(f.id); })
+        .catch(function () { fehl++; });
+    }));
+  }).then(function () {
+    if (fehl > 0) throw new Error(fehl + ' Fotos konnten nicht gespeichert werden – es wurde nichts geaendert.');
+    var vorher = JSON.stringify(S);
+    try { vorherKopie(vorher); }
+    catch (e) { throw new Error('Kein Platz fuer die Sicherungskopie – es wurde nichts geaendert.'); }
+    var altRev = S.rev || 0;
+    S = daten;
+    logosAufraeumen();
+    S.rev = altRev;
+    if (!speichern()) { S = JSON.parse(vorher); var fe = new Error('Speichern fehlgeschlagen.'); fe.still = true; throw fe; }
+    return { ok: ok, fehl: 0 };
+  }).catch(function (e) {
+    // Fotos zurueckdrehen: ueberschriebene wiederherstellen, neue entfernen
+    geschrieben.forEach(function (id) {
+      if (altMap[id]) FOTOS.legen(altMap[id]).catch(function () {});
+      else FOTOS.loeschen(id).catch(function () {});
+    });
+    throw e;
   });
 }
 
 // ============================================================ PDF
+function kurzBreit(t, maxMm, groesse, fett) {
+  t = String(t == null ? '' : t);
+  if (pdfBreiteMm(t, groesse, fett) <= maxMm) return t;
+  while (t.length > 1 && pdfBreiteMm(t + '…', groesse, fett) > maxMm) t = t.slice(0, -1);
+  return t + '…';
+}
+
 function pdfFuss(doc, seite, gesamt, F) {
   F = F || S.firma;
   var grau = [0.45, 0.47, 0.49];
   doc.linie(20, 277, 190, 277, { dicke: 0.3, farbe: [0.8, 0.8, 0.8] });
   var z1 = kurz([F.name, F.strasse, (F.plz + ' ' + F.ort).trim()].filter(Boolean).join(' · '), 95);
-  doc.text(20, 281, z1, { size: 7.5, farbe: grau });
+  doc.text(20, 281, kurzBreit(z1, 130, 7.5, false), { size: 7.5, farbe: grau });
   var z2 = [];
   if (F.steuernummer) z2.push('Steuernummer: ' + F.steuernummer);
   if (F.ustid) z2.push('USt-ID: ' + F.ustid);
-  if (F.iban) z2.push('IBAN: ' + F.iban);
-  if (z2.length) doc.text(20, 284.5, kurz(z2.join(' · '), 95), { size: 7.5, farbe: grau });
+  var ibanZ = F.iban ? ('IBAN: ' + F.iban) : '';
+  if (z2.length && ibanZ && (z2.join(' · ') + ' · ' + ibanZ).length > 95) {
+    doc.text(20, 284.5, kurz(z2.join(' · '), 95), { size: 7.5, farbe: grau });
+    doc.text(20, 288, kurz(ibanZ, 95), { size: 7.5, farbe: grau });
+  } else {
+    if (ibanZ) z2.push(ibanZ);
+    if (z2.length) doc.text(20, 284.5, kurz(z2.join(' · '), 95), { size: 7.5, farbe: grau });
+  }
   doc.text(190, 281, 'Seite ' + seite + ' von ' + gesamt, { size: 7.5, farbe: grau, align: 'right' });
 }
 
@@ -565,10 +743,14 @@ function pdfTabellenkopf(doc, y) {
 }
 
 // ---------------------------------------------------------- QR zum Bezahlen (SEPA / GiroCode)
+var EWR_LAND = { AT:1,BE:1,BG:1,HR:1,CY:1,CZ:1,DK:1,EE:1,FI:1,FR:1,GR:1,HU:1,IE:1,IT:1,LV:1,LT:1,LU:1,MT:1,
+                NL:1,PL:1,PT:1,RO:1,SK:1,SI:1,ES:1,SE:1,IS:1,LI:1,NO:1 };
+
 function epcQrText(d, betrag) {
   var F = d.firma || S.firma;
   var iban = String(F.iban || '').replace(/\s+/g, '').toUpperCase();
   if (!iban || !ibanOk(iban)) return '';
+  if (!EWR_LAND[iban.slice(0, 2)]) return '';      // ohne BIC nur im EWR erlaubt
   var name = String(F.name || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 70);
   var zweck = ('Rechnung ' + (d.nummer || '')).replace(/[\r\n]+/g, ' ').trim().slice(0, 140);
   var summe = 'EUR' + (Math.round(Number(betrag) * 100) / 100).toFixed(2);
@@ -617,7 +799,7 @@ function pdfBauen(art, d) {
   doc.neueSeite();
 
   // --- Briefkopf links
-  doc.text(20, 22, F.name, { size: 11, fett: true });
+  doc.text(20, 22, kurz(F.name, 60), { size: 11, fett: true });
   var kopf = [F.strasse, (F.plz + ' ' + F.ort).trim(), F.tel ? 'Tel. ' + F.tel : '', F.email].filter(Boolean);
   for (var i = 0; i < kopf.length; i++) doc.text(20, 27.5 + i * 4.4, kurz(kopf[i], 46), { size: 8.5, farbe: grau });
 
@@ -650,17 +832,19 @@ function pdfBauen(art, d) {
     if (d.leistungsdatum) doc.text(190, y, 'Leistungsdatum: ' + datumDE(d.leistungsdatum), { size: 9.5, align: 'right' });
     if (d.storniert) {
       y += 6;
-      doc.text(190, y, 'STORNiert am ' + datumDE(d.storniert), { size: 11, fett: true, farbe: [0.7, 0.1, 0.1], align: 'right' });
+      doc.text(190, y, 'STORNIERT am ' + datumDE(d.storniert), { size: 11, fett: true, farbe: [0.7, 0.1, 0.1], align: 'right' });
     }
   }
 
   // --- Empfänger
   var k = d.kunde || {};
   var y2 = 74;
-  doc.text(20, y2, kurz(k.name || '', 55), { size: 10.5, fett: true });
-  if (k.strasse) doc.text(20, y2 + 5, kurz(k.strasse, 55), { size: 10.5 });
+  var kZeilen = pdfUmbruch(k.name || '', 60, 10.5, true).slice(0, 2);
+  for (var kz = 0; kz < kZeilen.length; kz++) doc.text(20, y2 + kz * 5, kZeilen[kz], { size: 10.5, fett: true });
+  y2 += kZeilen.length * 5;
+  if (k.strasse) { doc.text(20, y2, kurz(k.strasse, 55), { size: 10.5 }); y2 += 5; }
   var ort = ((k.plz || '') + ' ' + (k.ort || '')).trim();
-  if (ort) doc.text(20, y2 + 10, kurz(ort, 55), { size: 10.5 });
+  if (ort) doc.text(20, y2, kurz(ort, 55), { size: 10.5 });
 
   // --- Anrede
   y = 98;
@@ -685,14 +869,14 @@ function pdfBauen(art, d) {
     for (var z = 0; z < zeilen.length; z++) doc.text(28, y + z * 4.2, zeilen[z], { size: 9 });
     doc.text(124, y, zahlDE(p.stunden, 2), { size: 9, align: 'right' });
     doc.text(126, y, 'Std.', { size: 9 });
-    doc.text(162, y, euroZahl(p.satz), { size: 9, align: 'right' });
+    doc.text(162, y, euroZahl(sgn * (Number(p.satz) || 0)), { size: 9, align: 'right' });
     doc.text(190, y, euroZahl(sgn * (Number(p.preis) || 0)), { size: 9, align: 'right' });
     y += zeilen.length * 4.2 + 2.6;
   }
 
   // --- Summen
   var su = summeRechnen(pos, klein, d.rabatt && d.rabatt.prozent);
-  if (y > 235) { doc.neueSeite(); y = 25; }
+  if (y > 218) { doc.neueSeite(); y = 25; }
   y += 4;
   doc.linie(118, y, 190, y, { dicke: 0.4, farbe: [0.65, 0.65, 0.65] });
   y += 6;
@@ -719,10 +903,11 @@ function pdfBauen(art, d) {
   function platz(h) { if (y + h > 268) { doc.neueSeite(); y = 25; } }
   if (angebot) {
     if (d.gueltigBis) { platz(5); doc.text(20, y, 'Dieses Angebot ist gültig bis ' + datumDE(d.gueltigBis) + '.', { size: 9.5 }); y += 5; }
-    platz(5); doc.text(20, y, 'Zahlungsziel: ' + ziel + ' Tage nach Rechnungserhalt.', { size: 9.5 }); y += 5;
+    platz(5); doc.text(20, y, 'Zahlungsziel: ' + ziel + ' Tage nach Rechnungsdatum.', { size: 9.5 }); y += 5;
+    if (klein) { platz(5); doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
   } else if (storno) {
     platz(5); doc.text(20, y, 'Hiermit stornieren wir die Rechnung Nr. ' + d.nummer + ' vom ' + datumDE(d.datum) + '.', { size: 9.5 }); y += 5;
-    platz(5); doc.text(20, y, 'Der Betrag wird nicht zur Zahlung faellig.', { size: 9.5 }); y += 5;
+    platz(5); doc.text(20, y, 'Der Betrag wird nicht zur Zahlung fällig.', { size: 9.5 }); y += 5;
     if (klein) { platz(5); doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
   } else {
     if (d.storniert) {
@@ -735,11 +920,11 @@ function pdfBauen(art, d) {
   }
   platz(11);
   doc.text(20, y, 'Mit freundlichen Grüßen', { size: 9.5 }); y += 5;
-  doc.text(20, y, F.name, { size: 9.5 });
+  doc.text(20, y, kurz(F.name, 60), { size: 9.5 });
   y += 12;
 
   // --- QR-Code zum Bezahlen (nur Rechnung, nicht bei Storno)
-  if (!angebot && !storno && !d.storniert && su.brutto > 0 && F.iban) {
+  if (!angebot && !storno && !d.storniert && su.brutto > 0 && su.brutto < 1e9 && F.iban) {
     var qtext = epcQrText(d, su.brutto);
     var qm = qtext ? qrMatrix(qtext) : null;
     if (qm) {
@@ -782,36 +967,20 @@ function pdfBauen(art, d) {
 
 function pdfSonderzeichen(d) {
   var teile = [], k = d.kunde || {}, F = d.firma || S.firma;
-  teile.push(k.name, k.strasse, k.ort, F.name, F.strasse, F.ort, F.tel, F.email);
+  teile.push(k.name, k.strasse, k.ort, k.plz, F.name, F.strasse, F.ort, F.tel, F.email,
+             F.steuernummer, F.ustid, F.iban, d.nummer);
   (d.positionen || []).forEach(function (p) { teile.push(p.text || ''); });
   if (d.rabatt && d.rabatt.text) teile.push(d.rabatt.text);
+  var agb = d.agb || S.agb || {};
+  if (agb.an && agb.text) teile.push(agb.text);
   var gesehen = {}, out = [];
   teile.join(' ').split('').forEach(function (ch) {
-    if (ch.charCodeAt(0) > 255 && !gesehen[ch]) { gesehen[ch] = 1; out.push(ch); }
+    var cc = ch.charCodeAt(0);
+    if ((cc > 255 || (cc >= 127 && cc <= 159)) && !gesehen[ch]) { gesehen[ch] = 1; out.push(ch); }
   });
   return out;
 }
 
-function pdfTeilen(bytes, name) {
-  var blob = new Blob([bytes], { type: 'application/pdf' });
-  var datei = new File([blob], name, { type: 'application/pdf' });
-  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
-    return navigator.share({ files: [datei], title: name }).catch(function (e) {
-      if (e && e.name === 'AbortError') return;
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob); a.download = name;
-      document.body.appendChild(a); a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-    });
-  }
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-  return Promise.resolve();
-}
 
 // ============================================================ Ansichten
 function kopfSetzen(titel, unter) {
@@ -843,8 +1012,9 @@ function warnungWennNichtEingerichtet() {
 }
 
 function warnungLadefehler() {
-  if (!LADEFEHLER) return '';
-  return '<div class="warn"><b>Die gespeicherten Daten waren beschädigt.</b> Der alte Stand wurde ' +
+  var vh = LADEWARNUNG ? '<div class="warn">' + E(LADEWARNUNG) + '</div>' : '';
+  if (!LADEFEHLER) return vh;
+  return vh + '<div class="warn"><b>Die gespeicherten Daten waren beschädigt.</b> Der alte Stand wurde ' +
     'unter einem eigenen Schluessel gesichert. Es wird noch nichts ueberschrieben, bis du entscheidest.' +
     '<br><br><button class="knopf" id="ladefehler_neu">Neu anfangen</button></div>';
 }
@@ -856,7 +1026,7 @@ function warnungSicherung() {
     var d0 = new Date(S.letzteSicherung + 'T12:00:00');
     if (!isNaN(d0)) tage = Math.floor((new Date() - d0) / 86400000);
   }
-  if (tage !== null && tage < 14) return '';
+  if (tage !== null && tage >= 0 && tage < 14) return '';
   return '<div class="warn"><b>Sicherung faellig.</b> ' +
     (tage === null ? 'Noch keine Sicherung erstellt.' : ('Letzte Sicherung: ' + datumDE(S.letzteSicherung) + ' (' + tage + ' Tage her).')) +
     ' <a href="#/einstellungen">Jetzt sichern →</a></div>';
@@ -921,7 +1091,8 @@ function viewObjekte() {
   h += S.objekte.map(function (o) {
     return '<a class="zeile" href="#/objekt/' + E(o.id) + '">' +
       '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
-      E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) + ' · ' + zahlSchlank(o.flaeche) + ' m²</div></div>' +
+      E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) +
+      (String(o.flaeche || '') !== '' ? ' · ' + zahlSchlank(o.flaeche) + ' m²' : '') + '</div></div>' +
       '<div class="r">›</div></a>';
   }).join('');
   document.getElementById('app').innerHTML = h;
@@ -957,7 +1128,8 @@ function viewObjektForm(id) {
 
   h += '<div class="karte"><h3>Fotos</h3><div class="fotos" id="fotos"></div>' +
     '<input type="file" id="foto_dazu" accept="image/*" capture="environment" style="margin-top:10px">' +
-    '<p class="klein" style="margin-top:6px">Mit der Handy-Kamera aufnehmen. Hängen am Objekt.</p></div>';
+    '<input type="file" id="foto_gal" accept="image/*" style="margin-top:8px">' +
+    '<p class="klein" style="margin-top:6px">Kamera oder Galerie. Fotos hängen am Objekt.</p></div>';
 
   h += '<button class="knopf" id="speichern">Speichern</button>';
   if (!neu) {
@@ -972,11 +1144,19 @@ function viewObjektForm(id) {
     var neuMap = {};
     neueFotos.forEach(function (f) { neuMap[f.id] = f; });
     Promise.all(o.fotos.map(function (fid) {
-      if (neuMap[fid]) return Promise.resolve(neuMap[fid]);
-      return FOTOS.holen(fid).catch(function () { return null; });
-    })).then(function (fs) {
-      fs = fs.filter(function (f) { return f && bildOk(f.url); });
+      if (neuMap[fid]) return Promise.resolve({ id: fid, f: neuMap[fid] });
+      return FOTOS.holen(fid).then(function (r) { return { id: fid, f: r || null }; },
+                                   function () { return { id: fid, fehler: true }; });
+    })).then(function (liste) {
+      var behalten = [], fs = [];
+      liste.forEach(function (x) {
+        if (x.fehler) { behalten.push(x.id); return; }        // Lesefehler: Verweis behalten
+        if (x.f && bildOk(x.f.url)) { behalten.push(x.id); fs.push(x.f); }
+        else { behalten.push(x.id); fs.push({ id: x.id, fehlt: true }); }   // fehlendes Foto: Platzhalter
+      });
+      o.fotos = behalten;
       box.innerHTML = fs.map(function (f) {
+        if (f.fehlt) return '<div class="f"><div style="width:96px;height:96px;border-radius:11px;border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--mute);text-align:center">Foto fehlt</div><button class="x" data-f="' + E(f.id) + '">×</button></div>';
         return '<div class="f"><img src="' + E(f.url) + '" alt=""><button class="x" data-f="' + E(f.id) + '">×</button></div>';
       }).join('');
       box.querySelectorAll('.x').forEach(function (b) {
@@ -986,7 +1166,7 @@ function viewObjektForm(id) {
           var ni = -1;
           for (var q = 0; q < neueFotos.length; q++) if (neueFotos[q].id === fid) { ni = q; break; }
           if (ni >= 0) neueFotos.splice(ni, 1);
-          else FOTOS.loeschen(fid).catch(function () {});
+          schmutzig = true;
           fotosZeigen();
         };
       });
@@ -994,18 +1174,21 @@ function viewObjektForm(id) {
   }
   fotosZeigen();
 
-  document.getElementById('foto_dazu').onchange = function (ev) {
+  function fotosDazu(ev) {
     var dateien = Array.prototype.slice.call(ev.target.files || []);
     dateien.forEach(function (datei) {
       bildKlein(datei, 1280).then(function (b) {
-        var f = { id: uid(), url: b.url, w: b.w, h: b.h, name: datei.name };
+        var f = { id: uid(), url: b.url, w: b.w, h: b.h, name: datei.name, t: Date.now() };
         neueFotos.push(f);
         o.fotos.push(f.id);
+        schmutzig = true;
         fotosZeigen();
       }).catch(function () { alert('Foto konnte nicht gespeichert werden: ' + datei.name); });
     });
     ev.target.value = '';
-  };
+  }
+  document.getElementById('foto_dazu').onchange = fotosDazu;
+  document.getElementById('foto_gal').onchange = fotosDazu;
 
   document.getElementById('speichern').onclick = function () {
     var d = {
@@ -1020,9 +1203,20 @@ function viewObjektForm(id) {
       notiz: document.getElementById('f_notiz').value.trim()
     };
     if (!d.name) { alert('Bitte einen Namen für das Objekt eingeben.'); return; }
+    var flEl = document.getElementById('f_flaeche');
+    if (flEl && flEl.validity && flEl.validity.badInput) { alert('Fläche ist keine gültige Zahl.'); return; }
     if (d.flaeche !== '' && !(Number(d.flaeche) >= 0)) { alert('Fläche muss eine Zahl sein (nicht negativ).'); return; }
 
-    Promise.all(neueFotos.map(function (f) { return FOTOS.legen(f).catch(function () {}); })).then(function () {
+    var origVorher = neu ? null : JSON.parse(JSON.stringify(orig));
+    var fehlFotos = [];
+    Promise.all(neueFotos.map(function (f) {
+      return FOTOS.legen(f).catch(function () { fehlFotos.push(f.id); });
+    })).then(function () {
+      if (fehlFotos.length) {
+        o.fotos = o.fotos.filter(function (id) { return fehlFotos.indexOf(id) < 0; });
+        neueFotos = neueFotos.filter(function (f) { return fehlFotos.indexOf(f.id) < 0; });
+        alert(fehlFotos.length + ' Foto(s) konnten nicht gespeichert werden und wurden weggelassen.');
+      }
       if (neu) {
         Object.keys(d).forEach(function (k) { o[k] = d[k]; });
         S.objekte.unshift(o);
@@ -1030,11 +1224,12 @@ function viewObjektForm(id) {
         Object.keys(d).forEach(function (k) { orig[k] = d[k]; });
         orig.fotos = o.fotos.slice();
       }
-      L = null;
       if (!speichern()) {
         if (neu) S.objekte = S.objekte.filter(function (x) { return x.id !== o.id; });
+        else Object.keys(origVorher).forEach(function (k) { orig[k] = origVorher[k]; });
         return;
       }
+      L = null;
       location.hash = neu ? ('#/objekt/' + o.id) : '#/objekte';
     });
   };
@@ -1045,7 +1240,6 @@ function viewObjektForm(id) {
     var vorher = S.objekte;
     S.objekte = S.objekte.filter(function (x) { return x.id !== orig.id; });
     if (!speichern()) { S.objekte = vorher; return; }
-    (orig.fotos || []).forEach(function (fid) { FOTOS.loeschen(fid).catch(function () {}); });
     L = null;
     location.hash = '#/objekte';
   };
@@ -1064,7 +1258,8 @@ function viewNeu() {
     h += S.objekte.map(function (o) {
       return '<a class="zeile" href="#/leistungen/' + E(o.id) + '">' +
         '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
-        E(o.strasse || '') + ' · ' + zahlSchlank(o.flaeche) + ' m²</div></div><div class="r">›</div></a>';
+        E(o.strasse || '') + (String(o.flaeche || '') !== '' ? ' · ' + zahlSchlank(o.flaeche) + ' m²' : '') +
+        '</div></div><div class="r">›</div></a>';
     }).join('');
   }
   document.getElementById('app').innerHTML = h;
@@ -1080,15 +1275,20 @@ function viewLeistungen(objektId) {
   kopfSetzen('Leistungen', o.name || '');
 
   if (!L || L.objektId !== objektId) {
-    L = { objektId: objektId, posten: {} };
+    L = { objektId: objektId, flaecheObj: o.flaeche || '', posten: {} };
     Object.keys(DIENSTE).forEach(function (k) {
       L.posten[k] = { an: k === 'unterhalt', flaeche: o.flaeche || '', freq: k === 'grund' ? 'e1' : 'w2', pers: 1 };
     });
+  } else if (L.flaecheObj !== (o.flaeche || '')) {
+    Object.keys(DIENSTE).forEach(function (k) {
+      if (L.posten[k].flaeche === L.flaecheObj) L.posten[k].flaeche = o.flaeche || '';
+    });
+    L.flaecheObj = o.flaeche || '';
   }
 
   var h = '<div class="karte eng"><b>' + E(o.name || 'Objekt') + '</b><br>' +
     '<span class="klein">' + zahlSchlank(o.flaeche) + ' m² · ' +
-    ({ leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' }[o.zustand] || 'normal') + '</span></div>';
+    (ZUSTAND[o.zustand] || 'normal') + '</span></div>';
 
   h += Object.keys(DIENSTE).map(function (k) {
     var p = L.posten[k];
@@ -1113,14 +1313,15 @@ function viewLeistungen(objektId) {
   document.getElementById('app').innerHTML = h;
 
   function rechnen() {
-    var netto = 0, std = 0, personal = 0;
+    var netto = 0, std = 0, personal = 0, hatE1 = false, hatMon = false;
     Object.keys(DIENSTE).forEach(function (k) {
       var p = L.posten[k];
       var el = document.querySelector('.pos[data-k="' + k + '"]');
       var z = document.getElementById('z_' + k);
       if (!p.an) { z.textContent = 'nicht gewählt'; return; }
-      var st = stundenRechnen(k, p.flaeche, p.freq, o.zustand);
-      var preis = st * satzZahl();
+      if (p.freq === 'e1') hatE1 = true; else hatMon = true;
+      var st = Math.round(stundenRechnen(k, p.flaeche, p.freq, o.zustand) * 100) / 100;
+      var preis = Math.round(st * satzZahl() * 100) / 100;
       netto += preis; std += st; personal += st * (Number(S.satz.lohn) || 0);
       var min = einsatzMinuten(k, p.flaeche, p.freq, o.zustand, p.pers);
       z.innerHTML = zahlDE(st, 1) + ' Std. · <b>' + euro(preis) + '</b>' +
@@ -1128,11 +1329,13 @@ function viewLeistungen(objektId) {
         '<br>' + (Number(p.pers) || 1) + ' ' + ((Number(p.pers) || 1) === 1 ? 'Person' : 'Personen') +
         ' · ' + Math.round(min) + ' Min. pro Einsatz';
     });
+    netto = Math.round(netto * 100) / 100;
     document.getElementById('netto').textContent = euro(netto);
     var bleibt = netto - personal * (1 + (Number(S.satz.neben) || 0) / 100);
     var pz = netto > 0 ? Math.round(bleibt / netto * 100) : 0;
     document.getElementById('margezeile').textContent = std > 0
-      ? ('Bleibt pro Stunde: ' + euro(std > 0 ? bleibt / std : 0) + ' (' + pz + ' %) · ' + zahlDE(std, 1) + ' Std.')
+      ? ('Bleibt pro Stunde: ' + euro(std > 0 ? bleibt / std : 0) + ' (' + pz + ' %) · ' + zahlDE(std, 1) + ' Std.' +
+         (hatE1 && hatMon ? ' · Achtung: einmalige und monatliche Posten gemischt' : ''))
       : 'Leistung anklicken, dann rechnet die App.';
   }
 
@@ -1161,6 +1364,7 @@ function viewLeistungen(objektId) {
       var st = stundenRechnen(k, p.flaeche, p.freq, o.zustand);
       if (st <= 0) { leer++; return; }
       st = Math.round(st * 100) / 100;
+      if (st <= 0) { leer++; return; }
       var pos = {
         dienst: k, flaeche: Number(p.flaeche) || 0, frequenz: p.freq, pers: Number(p.pers) || 1,
         zustand: o.zustand,
@@ -1174,7 +1378,14 @@ function viewLeistungen(objektId) {
       return;
     }
     if (leer > 0 && !confirm(leer + ' gewählte Position(en) haben keine Fläche oder keinen Faktor und werden nicht übernommen. Trotzdem weiter?')) return;
+    var hatE1 = false, hatMon = false;
+    Object.keys(DIENSTE).forEach(function (k) {
+      var pp = L.posten[k]; if (!pp.an) return;
+      if (pp.freq === 'e1') hatE1 = true; else hatMon = true;
+    });
+    if (hatE1 && hatMon && !confirm('Achtung: einmalige und monatliche Posten gemischt – die Summe enthält beides. Trotzdem weiter?')) return;
     if (!o.kunde && !confirm('Kein Auftraggeber (Kunde) am Objekt eingetragen – es wird der Objektname verwendet. Trotzdem weiter?')) return;
+    var zVorher = JSON.stringify(S.zaehler);
     var a = {
       id: uid(), nummer: neueNummer('angebot'), datum: isoHeute(),
       gueltigBis: plusTage(isoHeute(), S.gueltig || 30),
@@ -1182,12 +1393,13 @@ function viewLeistungen(objektId) {
       kunde: { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort },
       positionen: positionen,
       rabatt: { prozent: 0, text: '' },
+      kalk: { lohn: Number(S.satz.lohn) || 0, neben: Number(S.satz.neben) || 0 },
       firma: JSON.parse(JSON.stringify(S.firma)),
       zahlungsziel: S.zahlungsziel,
       agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
     };
     S.angebote.unshift(a);
-    if (!speichern()) { S.angebote.shift(); return; }
+    if (!speichern()) { S.angebote.shift(); S.zaehler = JSON.parse(zVorher); return; }
     L = null;
     location.hash = '#/angebot/' + a.id;
   };
@@ -1202,16 +1414,17 @@ function positionsHtml(pos) {
   }).join('');
 }
 
-function margeHtml(pos, rabattProzent) {
-  var m = margeBerechnen(pos, rabattProzent);
+function margeHtml(pos, rabattProzent, kalk) {
+  var m = margeBerechnen(pos, rabattProzent, kalk);
   var pz = function (v) { return '<span class="pz">(' + zahlDE(v, 0) + ' %)</span>'; };
+  var kh = kalk ? '' : '<div class="z"><span>Hinweis: Lohn/Nebenkosten nicht im Beleg gespeichert – es gelten die aktuellen Einstellungen</span></div>';
   return '<details class="karte"><summary><b>Marge / Kalkulation anzeigen</b> <span class="klein">(intern)</span></summary>' +
     '<div class="marge"><div class="k">Bleibt pro Stunde</div>' +
     '<div class="v">' + euro(m.proStunde) + ' ' + pz(m.prozent) + '</div>' +
     '<div class="z"><span>Umsatz</span><b>' + euro(m.umsatz) + '</b></div>' +
     '<div class="z"><span>Personal</span><b>' + euro(m.personal) + ' ' + pz(m.anteilPersonal) + '</b></div>' +
     '<div class="z"><span>Material, Fahrt, Verwaltung</span><b>' + euro(m.neben) + ' ' + pz(m.anteilNeben) + '</b></div>' +
-    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div></div></details>';
+    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div>' + kh + '</div></details>';
 }
 
 function summenHtml(pos, rabatt, klein) {
@@ -1228,8 +1441,13 @@ function summenHtml(pos, rabatt, klein) {
 function rabattHtml(a) {
   var r = a.rabatt || { prozent: 0, text: '' };
   var roh = String(S.rabattVorschlaege || '5, 10, 15');
-  var vorschlaege = (roh.indexOf(';') >= 0 ? roh.split(';') : roh.split(','))
-    .map(function (x) { return Number(String(x).trim().replace(',', '.')); })
+  var mitStrich = roh.indexOf(';') >= 0;
+  var vorschlaege = (mitStrich ? roh.split(';') : roh.split(','))
+    .map(function (x) {
+      var t = String(x).trim();
+      if (!mitStrich && !/^\d+$/.test(t)) return NaN;
+      return Number(t.replace(',', '.'));
+    })
     .filter(function (x) { return x > 0 && x <= 100; });
   return '<div class="karte"><h3>Rabatt</h3>' +
     '<div class="reihe">' +
@@ -1245,15 +1463,20 @@ function rabattHtml(a) {
 
 function rabattBinden(a) {
   function neu(prozent, text) {
+    var schon = S.rechnungen.filter(function (x) { return x.angebotId === a.id && !x.storniert; })[0];
+    if (schon) { alert('Zu diesem Angebot gibt es die Rechnung ' + schon.nummer + ' – Rabatt ist gesperrt.'); return; }
     var pr = Number(prozent) || 0;
     if (pr < 0) pr = 0;
     if (pr > 100) pr = 100;
+    var altR = a.rabatt;
     a.rabatt = { prozent: pr, text: text == null ? ((a.rabatt && a.rabatt.text) || '') : text };
-    if (!speichern()) return;
+    if (!speichern()) { a.rabatt = altR; if (p) p.value = altR.prozent || ''; if (t) t.value = altR.text || ''; return; }
     var sb = document.getElementById('summenbox');
     if (sb) sb.innerHTML = summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer);
     var mb = document.getElementById('margebox');
-    if (mb) mb.innerHTML = margeHtml(a.positionen, a.rabatt && a.rabatt.prozent);
+    if (mb) mb.innerHTML = margeHtml(a.positionen, a.rabatt && a.rabatt.prozent, a.kalk);
+    if (p) p.value = pr || '';
+    if (t) t.value = a.rabatt.text || '';
   }
   var p = document.getElementById('rb_proz'), t = document.getElementById('rb_text');
   if (p) p.onchange = function () { neu(p.value); };
@@ -1298,8 +1521,13 @@ function firmaAktuellBinden(d) {
   var b = document.getElementById('firma_neu');
   if (!b) return;
   b.onclick = function () {
+    if (d.storniert) { alert('Storniert – Firmendaten lassen sich nicht mehr ändern.'); return; }
+    if (findeRechnung(d.id) === d &&
+        !confirm('Firmendaten einer Rechnung ändern? Das ändert den Steuerausweis eines ausgestellten Belegs. Trotzdem?')) return;
+    var altF = d.firma;
     d.firma = JSON.parse(JSON.stringify(S.firma));
-    if (!speichern()) return;
+    if (!speichern()) { d.firma = altF; return; }
+    schmutzig = false;
     route();
   };
 }
@@ -1317,13 +1545,20 @@ function kundeBinden(d) {
   var b = document.getElementById('kb_save');
   if (!b) return;
   b.onclick = function () {
+    if (d.storniert) { alert('Die Rechnung ist storniert – Kundendaten lassen sich nicht mehr ändern.'); return; }
+    if (findeRechnung(d.id) === d &&
+        !confirm('Kundendaten einer Rechnung ändern? Das ändert den Beleg nachträglich. Besser: stornieren und neu.')) return;
+    var schon = S.rechnungen.filter(function (x) { return x.angebotId === d.id && !x.storniert; })[0];
+    if (schon) { alert('Zu diesem Angebot gibt es die Rechnung ' + schon.nummer + ' – Kunde ist gesperrt.'); return; }
+    var altK = d.kunde;
     d.kunde = {
       name: document.getElementById('kb_name').value.trim(),
       strasse: document.getElementById('kb_strasse').value.trim(),
       plz: document.getElementById('kb_plz').value.trim(),
       ort: document.getElementById('kb_ort').value.trim()
     };
-    if (!speichern()) return;
+    if (!speichern()) { d.kunde = altK; return; }
+    schmutzig = false;
     alert('Kunde gespeichert.');
     route();
   };
@@ -1341,30 +1576,43 @@ function viewAngebot(id) {
   if (!a) { location.hash = '#/'; return; }
   kopfSetzen('Angebot ' + a.nummer, a.kunde && a.kunde.name || '');
 
+  var hatRechnung = S.rechnungen.filter(function (x) { return x.angebotId === a.id && !x.storniert; })[0];
   var h = firmaAktuellHtml(a);
   h += '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
-    '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span></div>';
+    (a.gueltigBis ? '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span>'
+                  : '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + '</span>') + '</div>';
   h += positionsHtml(a.positionen);
   h += '<div id="summenbox">' + summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer) + '</div>';
-  h += '<div id="margebox">' + margeHtml(a.positionen, a.rabatt && a.rabatt.prozent) + '</div>';
-  h += rabattHtml(a);
-  h += kundeBearbeitenHtml(a);
+  h += '<div id="margebox">' + margeHtml(a.positionen, a.rabatt && a.rabatt.prozent, a.kalk) + '</div>';
+  if (hatRechnung) {
+    h += '<div class="warn">Zu diesem Angebot gibt es die Rechnung <b>' + E(hatRechnung.nummer) + '</b>' +
+      (hatRechnung.storniert ? ' (storniert)' : '') +
+      '. Rabatt und Kunde lassen sich hier nicht mehr ändern – sonst weichen Angebot und Rechnung voneinander ab.</div>';
+  } else {
+    var stor = S.rechnungen.filter(function (x) { return x.angebotId === a.id && x.storniert; })[0];
+    if (stor) h += '<div class="warn">Zu diesem Angebot gibt es die stornierte Rechnung <b>' + E(stor.nummer) +
+      '</b>. Rabatt und Kunde sind wieder änderbar – eine neue Rechnung ist möglich.</div>';
+    h += rabattHtml(a);
+    h += kundeBearbeitenHtml(a);
+  }
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
   h += '<button class="knopf" id="rechnung">🧾 Rechnung daraus machen</button>';
   h += '<button class="knopf rot" id="weg">Angebot löschen</button>';
   document.getElementById('app').innerHTML = h;
-  rabattBinden(a);
+  if (!hatRechnung) { rabattBinden(a); kundeBinden(a); }
   firmaAktuellBinden(a);
-  kundeBinden(a);
 
   document.getElementById('pdf').onclick = function () {
     if (!pdfBereit(a)) return;
-    pdfKnopf(pdfBauen('angebot', a), 'Angebot-' + a.nummer + '.pdf');
+    try { pdfKnopf(pdfBauen('angebot', a), 'Angebot-' + a.nummer + '.pdf'); }
+    catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); }
   };
   document.getElementById('pdf2').onclick = function () {
     if (!pdfBereit(a)) return;
-    var bytes = pdfBauen('angebot', a);
+    var bytes;
+    try { bytes = pdfBauen('angebot', a); }
+    catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); return; }
     var blob = new Blob([bytes], { type: 'application/pdf' });
     var u = document.createElement('a');
     u.href = URL.createObjectURL(blob); u.download = 'Angebot-' + a.nummer + '.pdf';
@@ -1379,7 +1627,13 @@ function viewAngebot(id) {
     var lt = String(ld).trim().split('.');
     var liso = lt.length === 3 ? datumAusDE(lt[0], lt[1], lt[2]) : '';
     if (!liso) { alert('Bitte ein gueltiges Datum als TT.MM.JJJJ eingeben.'); return; }
+    if ((liso > plusTage(isoHeute(), 31) || liso < plusTage(isoHeute(), -365)) &&
+        !confirm('Das Leistungsdatum ' + datumDE(liso) + ' sieht ungewöhnlich aus. Trotzdem?')) return;
+    if (a.firma && firmaText(a.firma) !== firmaText(S.firma) &&
+        !confirm('Achtung: Die Firmendaten haben sich seit dem Angebot geaendert (z. B. IBAN, Steuernummer, ' +
+                 'Kleinunternehmer-Status). Die Rechnung nimmt die aktuellen Daten. Trotzdem?')) return;
     if (!confirm('Rechnung aus Angebot ' + a.nummer + ' machen?')) return;
+    var zVorher = JSON.stringify(S.zaehler);
     var r = {
       id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
       leistungsdatum: liso,
@@ -1388,19 +1642,25 @@ function viewAngebot(id) {
       kunde: JSON.parse(JSON.stringify(a.kunde || {})),
       positionen: JSON.parse(JSON.stringify(a.positionen || [])),
       rabatt: a.rabatt ? { prozent: a.rabatt.prozent || 0, text: a.rabatt.text || '' } : { prozent: 0, text: '' },
+      kalk: a.kalk ? { lohn: Number(a.kalk.lohn) || 0, neben: Number(a.kalk.neben) || 0 }
+                   : { lohn: Number(S.satz.lohn) || 0, neben: Number(S.satz.neben) || 0 },
       firma: JSON.parse(JSON.stringify(S.firma)),
       zahlungsziel: a.zahlungsziel || S.zahlungsziel,
-      agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
+      agb: a.agb ? { an: !!a.agb.an, text: a.agb.text || '' }
+                 : { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
     };
     S.rechnungen.unshift(r);
-    if (!speichern()) { S.rechnungen.shift(); return; }
+    if (!speichern()) { S.rechnungen.shift(); S.zaehler = JSON.parse(zVorher); return; }
     location.hash = '#/rechnung/' + r.id;
   };
   document.getElementById('weg').onclick = function () {
+    var hatR = S.rechnungen.filter(function (x) { return x.angebotId === a.id; })[0];
+    if (hatR) { alert('Zu diesem Angebot gibt es die Rechnung ' + hatR.nummer + (hatR.storniert ? ' (storniert)' : '') + ' – es kann nicht gelöscht werden.'); return; }
     if (!confirm('Angebot ' + a.nummer + ' löschen?')) return;
-    var vorher = S.angebote;
+    var vorher = S.angebote, altLogos = JSON.stringify(S.logos);
     S.angebote = S.angebote.filter(function (x) { return x.id !== a.id; });
-    if (!speichern()) { S.angebote = vorher; return; }
+    logosAufraeumen();
+    if (!speichern()) { S.angebote = vorher; S.logos = JSON.parse(altLogos); return; }
     location.hash = '#/';
   };
 }
@@ -1427,7 +1687,7 @@ function viewRechnung(id) {
   kopfSetzen('Rechnung ' + r.nummer, r.kunde && r.kunde.name || '');
 
   var h = firmaAktuellHtml(r);
-  h += pflichtWarnung(r, r.firma || S.firma);
+  if (!r.storniert) h += pflichtWarnung(r, r.firma || S.firma);
   if (r.storniert) h += '<div class="warn"><b>Storniert</b> am ' + datumDE(r.storniert) +
     (r.stornoNummer ? ' (Stornonummer ' + E(r.stornoNummer) + ')' : '') +
     '. Die Rechnung bleibt zur Aufbewahrung stehen.</div>';
@@ -1435,7 +1695,7 @@ function viewRechnung(id) {
     '<br><span class="klein">' + E(r.kunde && r.kunde.name || '') + ' · zahlbar bis ' + datumDE(r.faelligAm) + '</span></div>';
   h += positionsHtml(r.positionen);
   h += '<div id="summenbox">' + summenHtml(r.positionen, r.rabatt, (r.firma || S.firma).kleinunternehmer) + '</div>';
-  h += '<div id="margebox">' + margeHtml(r.positionen, r.rabatt && r.rabatt.prozent) + '</div>';
+  h += '<div id="margebox">' + margeHtml(r.positionen, r.rabatt && r.rabatt.prozent, r.kalk) + '</div>';
   if (!r.storniert) h += kundeBearbeitenHtml(r);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
@@ -1448,12 +1708,15 @@ function viewRechnung(id) {
   document.getElementById('pdf').onclick = function () {
     if (pflichtWarnung(r, r.firma || S.firma) && !confirm('Pflichtangaben fehlen (siehe oben). Trotzdem PDF erzeugen?')) return;
     if (!pdfBereit(r)) return;
-    pdfKnopf(pdfBauen('rechnung', r), 'Rechnung-' + r.nummer + '.pdf');
+    try { pdfKnopf(pdfBauen('rechnung', r), 'Rechnung-' + r.nummer + '.pdf'); }
+    catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); }
   };
   document.getElementById('pdf2').onclick = function () {
     if (pflichtWarnung(r, r.firma || S.firma) && !confirm('Pflichtangaben fehlen (siehe oben). Trotzdem PDF erzeugen?')) return;
     if (!pdfBereit(r)) return;
-    var bytes = pdfBauen('rechnung', r);
+    var bytes;
+    try { bytes = pdfBauen('rechnung', r); }
+    catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); return; }
     var blob = new Blob([bytes], { type: 'application/pdf' });
     var u = document.createElement('a');
     u.href = URL.createObjectURL(blob); u.download = 'Rechnung-' + r.nummer + '.pdf';
@@ -1462,16 +1725,19 @@ function viewRechnung(id) {
   };
   var stb = document.getElementById('stornopdf');
   if (stb) stb.onclick = function () {
-    pdfKnopf(pdfBauen('storno', r), 'Storno-' + (r.stornoNummer || r.nummer) + '.pdf');
+    if (!pdfBereit(r)) return;
+    try { pdfKnopf(pdfBauen('storno', r), 'Storno-' + (r.stornoNummer || r.nummer) + '.pdf'); }
+    catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); }
   };
   var sb = document.getElementById('storno');
   if (sb) sb.onclick = function () {
     if (!confirm('Rechnung ' + r.nummer + ' stornieren? Sie bleibt erhalten und wird als storniert markiert.')) return;
-    var altS = r.storniert, altN = r.stornoNummer;
+    var altS = r.storniert, altN = r.stornoNummer, zVorher = JSON.stringify(S.zaehler);
     r.storniert = isoHeute();
     if (!r.stornoNummer) r.stornoNummer = neueNummer('storno');
-    if (!speichern()) { r.storniert = altS; r.stornoNummer = altN; return; }
-    viewRechnung(r.id);
+    if (!speichern()) { r.storniert = altS; r.stornoNummer = altN; S.zaehler = JSON.parse(zVorher); return; }
+    schmutzig = false;
+    route();
   };
 }
 
@@ -1485,12 +1751,15 @@ function kopienHtml() {
     }
   } catch (e) {}
   if (!keys.length) return '<p class="klein">Keine alten Kopien im Speicher.</p>';
-  return '<p class="klein">Alte Kopien im Speicher (enthalten Kundendaten – können zurückgeholt oder gelöscht werden):</p>' +
+  return '<p class="klein">Alte Kopien im Speicher (enthalten Kundendaten – können zurückgeholt oder gelöscht werden). Es werden nur die letzten 3 aufbewahrt.</p>' +
     keys.map(function (k) {
       var kb = 0;
       try { kb = Math.round((localStorage.getItem(k) || '').length / 1024); } catch (e) {}
+      var zeit = k.replace(KEY, '').replace(/^-/, '');
+      var ts = Number((zeit.match(/\d{10,}/) || [''])[0]);
+      if (ts > 0) zeit = zeit.replace(String(ts), new Date(ts).toLocaleString('de-DE'));
       return '<div class="karte eng" style="margin-bottom:8px">' +
-        '<div style="font-weight:700">' + E(k.replace(KEY, 'Stand')) + '</div>' +
+        '<div style="font-weight:700">' + E('Stand ' + zeit) + '</div>' +
         '<div class="klein">' + kb + ' KB</div>' +
         '<div class="reihe" style="margin-top:8px">' +
         '<button class="knopf hell klein" data-kop="' + E(k) + '" data-tu="hol">Zurückholen</button>' +
@@ -1545,7 +1814,7 @@ function viewEinstellungen() {
     '</div></div>';
 
   h += '<div class="karte"><h3>Rabatte</h3>' +
-    '<p class="klein">Vorschläge für die Rabatt-Knöpfe im Angebot – mit Komma getrennt.</p>' +
+    '<p class="klein">Vorschläge für die Rabatt-Knöpfe im Angebot. Ganze Zahlen mit Komma trennen (5, 10, 15). Sobald Dezimalzahlen vorkommen, immer Strichpunkt verwenden (z. B. 2.5; 5; 10).</p>' +
     '<div class="feld"><label>Rabatt-Vorschläge (%)</label><input id="e_rabatt" value="' + E(S.rabattVorschlaege) + '" placeholder="5, 10, 15"></div>' +
     '</div>';
 
@@ -1573,16 +1842,48 @@ function viewEinstellungen() {
     b.onclick = function () {
       var k = b.getAttribute('data-kop');
       if (b.getAttribute('data-tu') === 'weg') {
-        if (!confirm('Kopie wirklich löschen?')) return;
+        var nurKopie = 0;
+        try {
+          var kop = JSON.parse(localStorage.getItem(k) || 'null');
+          var jetztF = {};
+          (S.objekte || []).forEach(function (o) { (o.fotos || []).forEach(function (f) { jetztF[f] = 1; }); });
+          var inKopie = {};
+          ((kop && kop.objekte) || []).forEach(function (o) {
+            (o.fotos || []).forEach(function (f) { if (!jetztF[f]) inKopie[f] = 1; });
+          });
+          nurKopie = Object.keys(inKopie).length;
+        } catch (e) {}
+        if (!confirm('Kopie wirklich löschen?' + (nurKopie ? ' Achtung: ' + nurKopie +
+          ' Foto(s) hängen nur an dieser Kopie und werden später mit entfernt.' : ''))) return;
         try { localStorage.removeItem(k); } catch (e) {}
         route();
       } else {
-        if (!confirm('Diese Kopie als aktuellen Stand zurückholen? Der jetzige Stand wird vorher gesichert.')) return;
-        try {
-          localStorage.setItem(KEY + '-vorher', localStorage.getItem(KEY) || '');
-          localStorage.setItem(KEY, localStorage.getItem(k) || '');
-        } catch (e) { alert('Fehler: ' + e); return; }
-        location.reload();
+        if (!confirm('Diese Kopie als aktuellen Stand zurückholen? Der jetzige Stand wird vorher gesichert. Nicht gespeicherte Eingaben gehen verloren.')) return;
+        var daten;
+        try { daten = datenPruefen(JSON.parse(localStorage.getItem(k) || 'null')); }
+        catch (e1) { alert('Diese Kopie ist nicht lesbar: ' + (e1 && e1.message || e1)); return; }
+        zaehlerMergen(daten);
+        var altS0 = S; S = daten; logosAufraeumen(); S = altS0;
+        var braucht = [];
+        (daten.objekte || []).forEach(function (o) { (o.fotos || []).forEach(function (f) { braucht.push(f); }); });
+        FOTOS.alle().then(function (alle) {
+          var da = {};
+          (alle || []).forEach(function (f) { da[f.id] = 1; });
+          var fehl = braucht.filter(function (id) { return !da[id]; });
+          if (fehl.length && !confirm('Achtung: ' + fehl.length + ' Foto(s) dieser Kopie fehlen inzwischen. Trotzdem zurückholen?')) return;
+          var liveRev = 0;
+          try { var lv = JSON.parse(localStorage.getItem(KEY) || '{}'); liveRev = Number(lv && lv.rev) || 0; } catch (e2) {}
+          if (liveRev !== (S.rev || 0)) {
+            alert('Die Daten wurden in einem anderen Tab geaendert. Bitte die Seite neu laden.');
+            return;
+          }
+          daten.rev = Math.max(liveRev, S.rev || 0) + 1;
+          try {
+            vorherKopie(localStorage.getItem(KEY) || '');
+            localStorage.setItem(KEY, JSON.stringify(daten));
+          } catch (e) { alert('Zurückholen fehlgeschlagen: ' + (e && e.message || e)); return; }
+          location.reload();
+        }).catch(function () { alert('Fotos konnten nicht geprueft werden.'); });
       }
     };
   });
@@ -1594,7 +1895,7 @@ function viewEinstellungen() {
       var weg = [];
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && k.indexOf('alpha-glanz-angebote') === 0) weg.push(k);
+        if (k && k.indexOf(KEY) === 0) weg.push(k);
       }
       weg.forEach(function (k) { localStorage.removeItem(k); });
     } catch (e) {}
@@ -1609,8 +1910,9 @@ function viewEinstellungen() {
       return sicherungTeilen(text);
     }).then(function (ok) {
       if (!ok) return;
+      var altS = S.letzteSicherung;
       S.letzteSicherung = isoHeute();
-      speichern();
+      if (!speichern()) { S.letzteSicherung = altS; return; }
       alert('Sicherung erstellt.');
     }).catch(function (e) {
       alert('Sicherung fehlgeschlagen: ' + (e && e.message || e));
@@ -1624,10 +1926,10 @@ function viewEinstellungen() {
     fr.onload = function () {
       try {
         if (!confirm('Sicherung einlesen? Die aktuellen Daten werden ersetzt.')) return;
-        sicherungEinlesen(fr.result).then(function (n) {
-          alert('Sicherung eingelesen (' + n + ' Fotos). Die Seite wird neu geladen.');
+        sicherungEinlesen(fr.result).then(function (r) {
+          alert('Sicherung eingelesen (' + r.ok + ' Fotos). Die Seite wird neu geladen.');
           location.reload();
-        }).catch(function (e) { alert('Fehler: ' + e); });
+        }).catch(function (e) { if (!(e && e.still)) alert('Fehler: ' + (e && e.message || e)); });
       } catch (e) { alert('Fehler: ' + e.message); }
     };
     fr.readAsText(f);
@@ -1639,11 +1941,18 @@ function viewEinstellungen() {
     if (!d) return;
     bildKlein(d, 800).then(function (b) {
       if (!S.logos) S.logos = {};
-      var lid = 'l' + Object.keys(S.logos).length + '-' + uid().slice(1, 6);
+      var altLogo = S.firma.logo, altW = S.firma.logoW, altH = S.firma.logoH;
+      var altLogos = JSON.stringify(S.logos);
+      var lid = neueLogoId();
       S.logos[lid] = b.url;
       S.firma.logo = lid; S.firma.logoW = b.w; S.firma.logoH = b.h;
-      if (!speichern()) return;
-      document.getElementById('logozeile').textContent = 'Logo gesetzt (' + b.w + '×' + b.h + ') – nach dem Speichern aktiv.';
+      logosAufraeumen();
+      if (!speichern()) {
+        S.firma.logo = altLogo; S.firma.logoW = altW; S.firma.logoH = altH;
+        S.logos = JSON.parse(altLogos);
+        return;
+      }
+      document.getElementById('logozeile').textContent = 'Logo gesetzt (' + b.w + '×' + b.h + ').';
     }).catch(function () { alert('Logo konnte nicht gelesen werden.'); });
   };
 
@@ -1654,8 +1963,8 @@ function viewEinstellungen() {
     var nebenV = Number(document.getElementById('e_neben').value.replace(',', '.')) || 0;
     if (lohnV < 0 || nebenV < 0) { alert('Lohn und Nebenkosten dürfen nicht negativ sein.'); return; }
     var fakOk = true, zustOk = true;
-    document.querySelectorAll('.e_fak').forEach(function (i) { if (!(Number(i.value) > 0)) fakOk = false; });
-    document.querySelectorAll('.e_zust').forEach(function (i) { if (!(Number(i.value) > 0)) zustOk = false; });
+    document.querySelectorAll('.e_fak').forEach(function (i) { if (!(Number(String(i.value).replace(',', '.')) > 0)) fakOk = false; });
+    document.querySelectorAll('.e_zust').forEach(function (i) { if (!(Number(String(i.value).replace(',', '.')) > 0)) zustOk = false; });
     if (!fakOk) { alert('Faktoren (Minuten pro m²) müssen größer als 0 sein.'); return; }
     if (!zustOk) { alert('Zustands-Faktoren müssen größer als 0 sein.'); return; }
 
@@ -1678,22 +1987,37 @@ function viewEinstellungen() {
     if (neu.iban && !ibanOk(neu.iban)) { alert('Die IBAN stimmt nicht (Prüfziffer). Bitte prüfen.'); return; }
 
     var fak = {}, zust = {};
-    document.querySelectorAll('.e_fak').forEach(function (i) { fak[i.getAttribute('data-k')] = Number(i.value); });
-    document.querySelectorAll('.e_zust').forEach(function (i) { zust[i.getAttribute('data-z')] = Number(i.value); });
+    document.querySelectorAll('.e_fak').forEach(function (i) { fak[i.getAttribute('data-k')] = Number(String(i.value).replace(',', '.')); });
+    document.querySelectorAll('.e_zust').forEach(function (i) { zust[i.getAttribute('data-z')] = Number(String(i.value).replace(',', '.')); });
 
     var vorher = JSON.stringify({ firma: S.firma, satz: S.satz, faktoren: S.faktoren, zustand: S.zustand,
       zahlungsziel: S.zahlungsziel, gueltig: S.gueltig, rabattVorschlaege: S.rabattVorschlaege,
       eingerichtet: S.eingerichtet });
 
     Object.keys(neu).forEach(function (k) { F[k] = neu[k]; });
-    S.satz.verrechnungssatz = String(satzV);
-    S.satz.lohn = String(lohnV);
-    S.satz.neben = String(nebenV);
+    S.satz.verrechnungssatz = String(Math.round(satzV * 100) / 100);
+    S.satz.lohn = String(Math.round(lohnV * 100) / 100);
+    S.satz.neben = String(Math.round(nebenV * 100) / 100);
     Object.keys(fak).forEach(function (k) { S.faktoren[k] = fak[k]; });
     Object.keys(zust).forEach(function (k) { S.zustand[k] = zust[k]; });
-    S.zahlungsziel = Math.max(1, Math.round(Number(document.getElementById('e_zahl').value) || 14));
-    S.gueltig = Math.max(1, Math.round(Number(document.getElementById('e_gueltig').value) || 30));
-    S.rabattVorschlaege = document.getElementById('e_rabatt').value.trim() || '5, 10, 15';
+    S.zahlungsziel = Math.max(1, Math.round(Number(String(document.getElementById('e_zahl').value).replace(',', '.')) || 14));
+    S.gueltig = Math.max(1, Math.round(Number(String(document.getElementById('e_gueltig').value).replace(',', '.')) || 30));
+    var rvRoh = document.getElementById('e_rabatt').value.trim();
+    if (rvRoh) {
+      var mitStrich = rvRoh.indexOf(';') >= 0;
+      var rvTeile = mitStrich ? rvRoh.split(';') : rvRoh.split(',');
+      for (var ri = 0; ri < rvTeile.length; ri++) {
+        var rvT = rvTeile[ri].trim();
+        if (!rvT) continue;
+        var rvOk = mitStrich ? /^\d+([.,]\d+)?$/.test(rvT) : /^\d+$/.test(rvT);
+        if (!rvOk) {
+          alert('Rabatt-Vorschlaege: "' + rvT + '" passt nicht. Mit Komma sind nur ganze Zahlen moeglich, ' +
+            'fuer Dezimalzahlen bitte Strichpunkt trennen (z. B. 5; 7.5; 10).');
+          return;
+        }
+      }
+    }
+    S.rabattVorschlaege = rvRoh || '5, 10, 15';
     S.eingerichtet = !!(F.name && Number(S.satz.verrechnungssatz) > 0);
 
     if (!speichern()) {
@@ -1750,10 +2074,17 @@ function route() {
   viewStart();
 }
 
+document.addEventListener('input', function (e) {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) schmutzig = true;
+}, true);
+document.addEventListener('change', function (e) {
+  if (e.target && e.target.type === 'file') schmutzig = true;   // Foto-Upload
+}, true);
+
 window.addEventListener('storage', function (e) {
   if (e.key === KEY && !schmutzig) location.reload();
 });
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', function () { schmutzig = false; route(); });
 window.addEventListener('load', function () {
   if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
   route();
@@ -1772,5 +2103,4 @@ window.addEventListener('load', function () {
     }).catch(function () {});
   }
 });
-if (document.readyState !== 'loading') { /* schon geladen */ }
 })();
