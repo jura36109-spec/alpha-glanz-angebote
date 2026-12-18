@@ -62,7 +62,7 @@
       else if (c === 0x2018) out += '\\221';   // ‘
       else if (c === 0x2022) out += '\\225';   // •
       else if (c === 0x2212) out += '\\226';   // Minuszeichen
-      else if (c < 32) out += ' ';
+      else if (c < 32 || (c >= 127 && c <= 159)) out += ' ';   // Steuerzeichen raus
       else if (c < 127) {
         if (ch === '(' || ch === ')' || ch === '\\') out += '\\' + ch;
         else out += ch;
