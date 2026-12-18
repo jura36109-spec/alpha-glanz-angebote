@@ -23,18 +23,24 @@ function frisch() {
     gueltig: 30,
     rabattVorschlaege: '5, 10, 15',
     agb: { text: '', an: false },
+    logos: {},
     objekte: [], angebote: [], rechnungen: [],
-    zaehler: { angebot: {}, rechnung: {} },
+    zaehler: { angebot: {}, rechnung: {}, storno: {} },
     letzteSicherung: null
   };
 }
 
 var S, LADEFEHLER = null;
 (function () {
-  var roh = localStorage.getItem(KEY);
+  var roh = null;
+  try { roh = localStorage.getItem(KEY); }
+  catch (e) { LADEFEHLER = 'Speicher nicht verfuegbar (' + (e && e.message || e) + ')'; S = frisch(); return; }
   if (!roh) { S = frisch(); return; }
-  try { S = JSON.parse(roh) || frisch(); }
-  catch (e) {
+  try {
+    var p = JSON.parse(roh);
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Daten sind kein Objekt.');
+    S = datenPruefen(p);
+  } catch (e) {
     try { localStorage.setItem(KEY + '-defekt-' + Date.now(), roh); } catch (e2) {}
     LADEFEHLER = String(e && e.message || e);
     S = frisch();
@@ -50,13 +56,19 @@ var S, LADEFEHLER = null;
   for (k in d.zustand) if (S.zustand[k] === undefined) S.zustand[k] = d.zustand[k];
   if (!S.agb) S.agb = { text: '', an: false };
   if (S.agb.an === undefined) S.agb.an = false;
+  if (!S.logos || typeof S.logos !== 'object') S.logos = {};
+  logoUmzug();
   } catch (e) { S = frisch(); }
 })();
 
 function speichern() {
-  if (LADEFEHLER) return false;
+  if (LADEFEHLER) {
+    alert('Es wird noch nichts gespeichert: Die gespeicherten Daten waren beschaedigt. ' +
+      'Bitte auf der Startseite „Neu anfangen“ waehlen.');
+    return false;
+  }
   try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
-  catch (e) { alert('Speichern fehlgeschlagen: ' + e); return false; }
+  catch (e) { alert('Speichern fehlgeschlagen (Speicher voll?): ' + e); return false; }
 }
 
 // ============================================================ Helfer
@@ -67,6 +79,35 @@ function E(s) {
 }
 function bildOk(u) {
   return typeof u === 'string' && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(u);
+}
+// Logo: einmal in S.logos ablegen, Belege tragen nur die Kennung (spart Speicher)
+function logoIdOk(v) {
+  if (v == null || v === '' || typeof v !== 'string') return null;
+  if (v.indexOf('data:') === 0) return bildOk(v) ? v : null;          // Altbestand: Daten-URL
+  return /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : null;                  // Kennung
+}
+function logoBild(id) {
+  if (!id) return null;
+  if (String(id).indexOf('data:') === 0) return bildOk(id) ? id : null;
+  return (S.logos && bildOk(S.logos[id])) ? S.logos[id] : null;
+}
+function logoUmzug() {
+  if (!S.logos || typeof S.logos !== 'object') S.logos = {};
+  function kennung(url) {
+    for (var k in S.logos) if (S.logos[k] === url) return k;
+    var id = 'l' + Object.keys(S.logos).length + '-' + uid().slice(1, 6);
+    S.logos[id] = url;
+    return id;
+  }
+  function wandle(f) {
+    if (f && typeof f.logo === 'string' && f.logo.indexOf('data:') === 0) {
+      if (!bildOk(f.logo)) { f.logo = null; return; }
+      f.logo = kennung(f.logo);
+    }
+  }
+  wandle(S.firma);
+  (S.angebote || []).forEach(function (a) { if (a.firma) wandle(a.firma); });
+  (S.rechnungen || []).forEach(function (r) { if (r.firma) wandle(r.firma); });
 }
 function ibanOk(iban) {
   var s = String(iban || '').replace(/\s+/g, '').toUpperCase();
@@ -108,6 +149,13 @@ function datumDE(iso) {
   var t = String(iso).split('-');
   if (t.length !== 3 || !/^\d{4}$/.test(t[0]) || !/^\d{2}$/.test(t[1]) || !/^\d{2}$/.test(t[2])) return '';
   return t[2] + '.' + t[1] + '.' + t[0];
+}
+function datumAusDE(tt, mm, jj) {
+  var d = Number(tt), m = Number(mm), j = Number(jj);
+  if (!(j >= 1900 && j <= 2200) || !(m >= 1 && m <= 12) || !(d >= 1 && d <= 31)) return '';
+  var dt = new Date(j, m - 1, d);
+  if (dt.getFullYear() !== j || dt.getMonth() !== m - 1 || dt.getDate() !== d) return '';
+  return j + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
 }
 function plusTage(iso, tage) {
   var d = new Date(iso + 'T12:00:00');
@@ -189,11 +237,12 @@ function margeBerechnen(positionen, rabattProzent) {
 
 function summeRechnen(positionen, klein, rabattProzent) {
   var netto = 0;
-  (positionen || []).forEach(function (p) { netto += Number(p.preis) || 0; });
-  var rabatt = netto * (Number(rabattProzent) || 0) / 100;
+  (positionen || []).forEach(function (p) { netto += Math.round((Number(p.preis) || 0) * 100); });
+  var rabatt = Math.round(netto * (Number(rabattProzent) || 0) / 100);
   var nachRabatt = netto - rabatt;
-  var mwst = klein ? 0 : nachRabatt * 0.19;
-  return { netto: netto, rabatt: rabatt, nachRabatt: nachRabatt, mwst: mwst, brutto: nachRabatt + mwst };
+  var mwst = klein ? 0 : Math.round(nachRabatt * 0.19);
+  return { netto: netto / 100, rabatt: rabatt / 100, nachRabatt: nachRabatt / 100,
+           mwst: mwst / 100, brutto: (nachRabatt + mwst) / 100 };
 }
 
 function neueNummer(art) {
@@ -202,7 +251,9 @@ function neueNummer(art) {
   var n = (S.zaehler[art][j] || 0) + 1;
   S.zaehler[art][j] = n;
   var drei = String(n).padStart(3, '0');
-  return art === 'angebot' ? ('A-' + j + '-' + drei) : (j + '-' + drei);
+  if (art === 'angebot') return 'A-' + j + '-' + drei;
+  if (art === 'storno') return 'S-' + j + '-' + drei;
+  return j + '-' + drei;
 }
 
 function findeObjekt(id) {
@@ -284,88 +335,212 @@ function dataUrlBytes(url) {
 // Eine Datei mit allem: Firmendaten, Objekte, Angebote, Rechnungen, Fotos.
 // Zum Weitergeben (WhatsApp, Drive) und fuer den Geraetewechsel.
 function sicherungErstellen(ohneFotos) {
-  return (ohneFotos ? Promise.resolve([]) : FOTOS.alle().catch(function () { return []; })).then(function (fotos) {
-    S.letzteSicherung = isoHeute();
-    try { speichern(); } catch (e) {}
+  function gebrauchteFotos() {
+    var ids = {};
+    S.objekte.forEach(function (o) { (o.fotos || []).forEach(function (f) { ids[f] = 1; }); });
+    return FOTOS.alle().then(function (alle) {
+      return (alle || []).filter(function (f) { return ids[f.id]; });
+    });
+  }
+  return (ohneFotos ? Promise.resolve([]) : gebrauchteFotos()).then(function (fotos) {
     var paket = { app: 'alpha-glanz-angebote', version: 1, datum: new Date().toISOString(),
                   daten: S, fotos: fotos || [] };
     return JSON.stringify(paket);
   });
 }
 
+function fotosAufraeumen() {
+  try {
+    var gebraucht = {};
+    S.objekte.forEach(function (o) { (o.fotos || []).forEach(function (f) { gebraucht[f] = 1; }); });
+    FOTOS.alle().then(function (alle) {
+      (alle || []).forEach(function (f) { if (!gebraucht[f.id]) FOTOS.loeschen(f.id).catch(function () {}); });
+    }).catch(function () {});
+  } catch (e) {}
+}
+
 function sicherungTeilen(text) {
   var name = 'alpha-glanz-sicherung-' + isoHeute() + '.json';
   var blob = new Blob([text], { type: 'application/json' });
   var datei = new File([blob], name, { type: 'application/json' });
-  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
-    return navigator.share({ files: [datei], title: name }).catch(function (e) {
-      if (e && e.name === 'AbortError') return;
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob); a.download = name;
-      document.body.appendChild(a); a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-    });
+  function herunterladen() {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    return true;
   }
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = name;
-  document.body.appendChild(a); a.click();
-  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-  return Promise.resolve();
+  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+    return navigator.share({ files: [datei], title: name })
+      .then(function () { return true; })
+      .catch(function (e) {
+        if (e && e.name === 'AbortError') return false;
+        return herunterladen();
+      });
+  }
+  return Promise.resolve(herunterladen());
 }
 
 function datenPruefen(d) {
-  if (!d || typeof d !== 'object') throw new Error('Sicherung ohne Daten.');
-  function txt(v) { return v == null ? '' : (typeof v === 'string' ? v : String(v)); }
-  var out = frisch(), k, df = d.firma || {}, ds = d.satz || {}, dfa = d.faktoren || {}, dzu = d.zustand || {};
-  for (k in out.firma) {
-    if (k === 'logo') out.firma.logo = bildOk(df.logo) ? df.logo : null;
-    else if (k === 'logoW' || k === 'logoH') out.firma[k] = Number(df[k]) || 0;
-    else if (k === 'kleinunternehmer') out.firma[k] = !!df[k];
-    else out.firma[k] = txt(df[k]);
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('Sicherung ohne Daten.');
+  function txt(v, max) {
+    if (v == null) return '';
+    var s = typeof v === 'string' ? v : String(v);
+    return (max && s.length > max) ? s.slice(0, max) : s;
   }
-  for (k in out.satz) out.satz[k] = txt(ds[k]);
-  for (k in out.faktoren) out.faktoren[k] = Number(dfa[k]) || out.faktoren[k];
-  for (k in out.zustand) out.zustand[k] = Number(dzu[k]) || out.zustand[k];
-  out.zahlungsziel = Number(d.zahlungsziel) || 14;
-  out.gueltig = Number(d.gueltig) || 30;
-  out.rabattVorschlaege = txt(d.rabattVorschlaege) || '5, 10, 15';
-  out.agb = { an: !!(d.agb && d.agb.an), text: txt(d.agb && d.agb.text) };
+  function zahl(v, def, min, max) {
+    var n = Number(v);
+    if (!isFinite(n)) return def;
+    if (min != null && n < min) n = min;
+    if (max != null && n > max) n = max;
+    return n;
+  }
+  function isoDatum(v) { return (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) ? v : ''; }
+  function kundePruefen(k) {
+    k = (k && typeof k === 'object' && !Array.isArray(k)) ? k : {};
+    return { name: txt(k.name, 200), strasse: txt(k.strasse, 200), plz: txt(k.plz, 20), ort: txt(k.ort, 200) };
+  }
+  function posPruefen(x) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    return {
+      dienst: txt(x.dienst, 40), flaeche: zahl(x.flaeche, 0, 0, 1e8), frequenz: txt(x.frequenz, 10),
+      pers: Math.max(1, Math.round(zahl(x.pers, 1, 1, 999))), zustand: txt(x.zustand, 20) || 'normal',
+      stunden: zahl(x.stunden, 0, 0, 1e8), satz: zahl(x.satz, 0, 0, 1e6), preis: zahl(x.preis, 0, 0, 1e9),
+      text: txt(x.text, 500)
+    };
+  }
+  function firmaPruefen(f) {
+    f = (f && typeof f === 'object' && !Array.isArray(f)) ? f : {};
+    var basis = frisch().firma, out = {};
+    for (var k in basis) {
+      if (k === 'logo') out.logo = logoIdOk(f.logo);
+      else if (k === 'logoW' || k === 'logoH') out[k] = Math.round(zahl(f[k], 0, 0, 20000));
+      else if (k === 'kleinunternehmer') out[k] = !!f[k];
+      else out[k] = txt(f[k], 300);
+    }
+    return out;
+  }
+  function belegPruefen(x, art) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    if (typeof x.id !== 'string' || !x.id) return null;
+    var b = {
+      id: x.id, nummer: txt(x.nummer, 60) || '-', datum: isoDatum(x.datum) || isoHeute(),
+      kunde: kundePruefen(x.kunde),
+      positionen: Array.isArray(x.positionen) ? x.positionen.map(posPruefen).filter(Boolean) : [],
+      rabatt: (x.rabatt && typeof x.rabatt === 'object') ?
+        { prozent: zahl(x.rabatt.prozent, 0, 0, 100), text: txt(x.rabatt.text, 200) } : { prozent: 0, text: '' },
+      firma: firmaPruefen(x.firma),
+      zahlungsziel: Math.max(1, Math.round(zahl(x.zahlungsziel, 14, 1, 365))),
+      agb: { an: !!(x.agb && x.agb.an), text: txt(x.agb && x.agb.text, 20000) }
+    };
+    if (art === 'angebot') {
+      b.gueltigBis = isoDatum(x.gueltigBis);
+      b.objektId = txt(x.objektId, 80);
+    } else {
+      b.leistungsdatum = isoDatum(x.leistungsdatum);
+      b.faelligAm = isoDatum(x.faelligAm);
+      b.angebotId = txt(x.angebotId, 80);
+      if (isoDatum(x.storniert)) b.storniert = isoDatum(x.storniert);
+      if (typeof x.stornoNummer === 'string' && /^S-\d{4}-\d+$/.test(x.stornoNummer)) b.stornoNummer = x.stornoNummer;
+    }
+    return b;
+  }
+  function objektPruefen(x) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    if (typeof x.id !== 'string' || !x.id) return null;
+    return {
+      id: x.id, name: txt(x.name, 200), kunde: txt(x.kunde, 200), strasse: txt(x.strasse, 200),
+      plz: txt(x.plz, 20), ort: txt(x.ort, 200), flaeche: txt(x.flaeche, 20),
+      zustand: (x.zustand === 'leicht' || x.zustand === 'stark') ? x.zustand : 'normal',
+      zugang: txt(x.zugang, 2000), notiz: txt(x.notiz, 2000),
+      fotos: Array.isArray(x.fotos) ? x.fotos.filter(function (f) { return typeof f === 'string' && f; }).slice(0, 200) : []
+    };
+  }
+
+  var out = frisch();
+  out.firma = firmaPruefen(d.firma);
+  var ds = (d.satz && typeof d.satz === 'object') ? d.satz : {};
+  for (var k in out.satz) out.satz[k] = txt(ds[k], 20);
+  var dfa = (d.faktoren && typeof d.faktoren === 'object') ? d.faktoren : {};
+  for (k in out.faktoren) { var vf = Number(dfa[k]); if (isFinite(vf) && vf > 0) out.faktoren[k] = vf; }
+  var dzu = (d.zustand && typeof d.zustand === 'object') ? d.zustand : {};
+  for (k in out.zustand) { var vz = Number(dzu[k]); if (isFinite(vz) && vz > 0) out.zustand[k] = vz; }
+  out.zahlungsziel = Math.max(1, Math.round(zahl(d.zahlungsziel, 14, 1, 365)));
+  out.gueltig = Math.max(1, Math.round(zahl(d.gueltig, 30, 1, 365)));
+  out.rabattVorschlaege = txt(d.rabattVorschlaege, 200) || '5, 10, 15';
+  out.agb = { an: !!(d.agb && d.agb.an), text: txt(d.agb && d.agb.text, 20000) };
   out.eingerichtet = !!d.eingerichtet;
-  out.letzteSicherung = typeof d.letzteSicherung === 'string' ? d.letzteSicherung : null;
-  function liste(a) {
-    if (!Array.isArray(a)) return [];
-    return a.filter(function (x) { return x && typeof x === 'object' && typeof x.id === 'string'; });
+  out.letzteSicherung = isoDatum(d.letzteSicherung) || null;
+
+  // Logo-Bibliothek: Bilder einmal, Belege tragen nur die Kennung
+  out.logos = {};
+  if (d.logos && typeof d.logos === 'object' && !Array.isArray(d.logos)) {
+    for (var lk in d.logos) {
+      if (/^[A-Za-z0-9_-]{1,40}$/.test(lk) && bildOk(d.logos[lk])) out.logos[lk] = d.logos[lk];
+    }
   }
-  out.objekte = liste(d.objekte);
-  out.angebote = liste(d.angebote);
-  out.rechnungen = liste(d.rechnungen);
-  out.zaehler = { angebot: {}, rechnung: {} };
-  if (d.zaehler) ['angebot', 'rechnung'].forEach(function (art) {
-    var q = d.zaehler[art] || {};
-    for (var j in q) if (/^\d{4}$/.test(j)) out.zaehler[art][j] = Number(q[j]) || 0;
+
+  out.objekte = Array.isArray(d.objekte) ? d.objekte.map(objektPruefen).filter(Boolean) : [];
+  out.angebote = Array.isArray(d.angebote) ? d.angebote.map(function (x) { return belegPruefen(x, 'angebot'); }).filter(Boolean) : [];
+  out.rechnungen = Array.isArray(d.rechnungen) ? d.rechnungen.map(function (x) { return belegPruefen(x, 'rechnung'); }).filter(Boolean) : [];
+
+  // Zaehler nie kleiner als die hoechste Nummer, die wirklich in den Belegen steht
+  out.zaehler = { angebot: {}, rechnung: {}, storno: {} };
+  if (d.zaehler && typeof d.zaehler === 'object') {
+    ['angebot', 'rechnung', 'storno'].forEach(function (art) {
+      var q = d.zaehler[art] || {};
+      for (var j in q) if (/^\d{4}$/.test(j)) {
+        out.zaehler[art][j] = Math.max(out.zaehler[art][j] || 0, Math.round(zahl(q[j], 0, 0, 99999)));
+      }
+    });
+  }
+  out.angebote.forEach(function (a) {
+    var m = /^A-(\d{4})-(\d+)$/.exec(a.nummer || '');
+    if (m) out.zaehler.angebot[m[1]] = Math.max(out.zaehler.angebot[m[1]] || 0, Number(m[2]));
+  });
+  out.rechnungen.forEach(function (r) {
+    var m = /^(\d{4})-(\d+)$/.exec(r.nummer || '');
+    if (m) out.zaehler.rechnung[m[1]] = Math.max(out.zaehler.rechnung[m[1]] || 0, Number(m[2]));
+    var st = /^S-(\d{4})-(\d+)$/.exec(r.stornoNummer || '');
+    if (st) out.zaehler.storno[st[1]] = Math.max(out.zaehler.storno[st[1]] || 0, Number(st[2]));
   });
   return out;
 }
 
 function sicherungEinlesen(text) {
+  if (typeof text !== 'string' || !text.length || text.length > 12 * 1024 * 1024) throw new Error('Sicherung ist leer oder zu gross.');
   var paket = JSON.parse(text);
   if (!paket || paket.app !== 'alpha-glanz-angebote' || !paket.daten) {
     throw new Error('Das ist keine Sicherung dieser App.');
   }
+  if (Number(paket.version) > 1) throw new Error('Die Sicherung stammt aus einer neueren Version.');
   var daten = datenPruefen(paket.daten);
-  try { localStorage.setItem(KEY + '-vorher', JSON.stringify(S)); } catch (e) {}
+  var vorher = JSON.stringify(S);
+  try { localStorage.setItem(KEY + '-vorher', vorher); } catch (e) {}
   S = daten;
-  if (!speichern()) throw new Error('Speichern fehlgeschlagen.');
-  var fotos = Array.isArray(paket.fotos) ? paket.fotos.filter(function (f) { return f && typeof f.id === 'string'; }) : [];
-  var ok = 0;
-  return Promise.all(fotos.map(function (f) {
-    return FOTOS.legen(f).then(function () { ok++; }).catch(function () {});
-  })).then(function () { return ok; });
+  if (!speichern()) { S = JSON.parse(vorher); throw new Error('Speichern fehlgeschlagen.'); }
+
+  // Alte Fotos weg, dann die gueltigen aus der Sicherung (mit Obergrenze)
+  var fotos = Array.isArray(paket.fotos) ? paket.fotos.filter(function (f) {
+    return f && typeof f.id === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(f.id) &&
+      bildOk(f.url) && f.url.length < 1500000;
+  }).slice(0, 500) : [];
+  return FOTOS.alle().then(function (alt) {
+    return Promise.all((alt || []).map(function (f) { return FOTOS.loeschen(f.id).catch(function () {}); }));
+  }).catch(function () {}).then(function () {
+    var ok = 0;
+    return Promise.all(fotos.map(function (f) {
+      var bild = { id: f.id, url: f.url, w: Math.max(0, Number(f.w) || 0), h: Math.max(0, Number(f.h) || 0),
+                   name: String(f.name || '').slice(0, 200) };
+      return FOTOS.legen(bild).then(function () { ok++; }).catch(function () {});
+    })).then(function () { return ok; });
+  });
 }
 
 // ============================================================ PDF
-function pdfFuss(doc, seite, gesamt) {
-  var F = S.firma, grau = [0.45, 0.47, 0.49];
+function pdfFuss(doc, seite, gesamt, F) {
+  F = F || S.firma;
+  var grau = [0.45, 0.47, 0.49];
   doc.linie(20, 277, 190, 277, { dicke: 0.3, farbe: [0.8, 0.8, 0.8] });
   var z1 = kurz([F.name, F.strasse, (F.plz + ' ' + F.ort).trim()].filter(Boolean).join(' · '), 95);
   doc.text(20, 281, z1, { size: 7.5, farbe: grau });
@@ -401,22 +576,26 @@ function epcQrText(d, betrag) {
   return ['BCD', '002', '1', 'SCT', '', name, iban, summe, '', '', zweck].join('\n');
 }
 
-function qrInPdf(doc, text, x, y, groesse) {
+function qrMatrix(text) {
   try {
     qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
     var qr = qrcode(0, 'M');
     qr.addData(text, 'Byte');
     qr.make();
-    var n = qr.getModuleCount();
-    var m = groesse / n;
-    doc.balken(x - 4 * m, y - 4 * m, groesse + 8 * m, groesse + 8 * m, [1, 1, 1]);   // Ruhezone
-    for (var r = 0; r < n; r++) {
-      for (var c = 0; c < n; c++) {
-        if (qr.isDark(r, c)) doc.balken(x + c * m, y + r * m, m + 0.02, m + 0.02, [0, 0, 0]);
-      }
+    var n = qr.getModuleCount(), m = [], r, c;
+    for (r = 0; r < n; r++) { m[r] = []; for (c = 0; c < n; c++) m[r][c] = qr.isDark(r, c); }
+    return { n: n, m: m };
+  } catch (e) { return null; }
+}
+
+function qrZeichnen(doc, qm, x, y, groesse) {
+  var n = qm.n, m = groesse / n, r, c;
+  doc.balken(x - 4 * m, y - 4 * m, groesse + 8 * m, groesse + 8 * m, [1, 1, 1]);   // Ruhezone
+  for (r = 0; r < n; r++) {
+    for (c = 0; c < n; c++) {
+      if (qm.m[r][c]) doc.balken(x + c * m, y + r * m, m + 0.02, m + 0.02, [0, 0, 0]);
     }
-    return n;
-  } catch (e) { return 0; }
+  }
 }
 
 function pdfBauen(art, d) {
@@ -426,10 +605,14 @@ function pdfBauen(art, d) {
   var grau = [0.42, 0.44, 0.46];
   var klein = !!F.kleinunternehmer;
   var angebot = art === 'angebot';
+  var storno = art === 'storno';
+  var sgn = storno ? -1 : 1;
 
-  if (F.logo) {
-    try { doc.bildHinzufuegen('logo', dataUrlBytes(F.logo), F.logoW || 720, F.logoH || 393); } catch (e) {}
-  }
+  var lg = logoBild(F.logo);
+  var lgB = lg ? dataUrlBytes(lg) : null;
+  if (lgB && lgB.length > 4 && lgB[0] === 0xFF && lgB[1] === 0xD8) {     // nur echtes JPEG ins PDF
+    try { doc.bildHinzufuegen('logo', lgB, F.logoW || 720, F.logoH || 393); } catch (e) { lgB = null; }
+  } else { lgB = null; }
 
   doc.neueSeite();
 
@@ -439,26 +622,36 @@ function pdfBauen(art, d) {
   for (var i = 0; i < kopf.length; i++) doc.text(20, 27.5 + i * 4.4, kurz(kopf[i], 46), { size: 8.5, farbe: grau });
 
   // --- Logo rechts
-  if (F.logo) {
+  if (lgB) {
     var lh = 15, lw = lh * ((F.logoW || 720) / (F.logoH || 393));
     if (lw > 44) { lw = 44; lh = lw * ((F.logoH || 393) / (F.logoW || 720)); }
     doc.bild('logo', 190 - lw, 15, lw, lh);
   }
 
   // --- Titel rechts
-  var y = F.logo ? 46 : 30;
-  doc.text(190, y, angebot ? 'ANGEBOT' : 'RECHNUNG', { size: 21, fett: true, align: 'right' });
+  var y = lgB ? 46 : 30;
+  doc.text(190, y, angebot ? 'ANGEBOT' : (storno ? 'STORNORECHNUNG' : 'RECHNUNG'),
+    { size: storno ? 17 : 21, fett: true, align: 'right' });
   y += 8;
-  doc.text(190, y, angebot ? ('Nr. ' + d.nummer) : ('Rechnungsnummer: ' + d.nummer), { size: 9.5, align: 'right' });
+  doc.text(190, y, angebot ? ('Nr. ' + d.nummer) :
+    (storno ? ('Stornonummer: ' + (d.stornoNummer || '-')) : ('Rechnungsnummer: ' + d.nummer)), { size: 9.5, align: 'right' });
   y += 4.4;
   if (angebot) {
     doc.text(190, y, 'Datum: ' + datumDE(d.datum), { size: 9.5, align: 'right' });
     y += 4.4;
     if (d.gueltigBis) doc.text(190, y, 'Gültig bis: ' + datumDE(d.gueltigBis), { size: 9.5, align: 'right' });
+  } else if (storno) {
+    doc.text(190, y, 'Datum: ' + datumDE(d.storniert || d.datum), { size: 9.5, align: 'right' });
+    y += 4.4;
+    doc.text(190, y, 'Storniert Rechnung ' + d.nummer + ' vom ' + datumDE(d.datum), { size: 9.5, align: 'right' });
   } else {
     doc.text(190, y, 'Rechnungsdatum: ' + datumDE(d.datum), { size: 9.5, align: 'right' });
     y += 4.4;
     if (d.leistungsdatum) doc.text(190, y, 'Leistungsdatum: ' + datumDE(d.leistungsdatum), { size: 9.5, align: 'right' });
+    if (d.storniert) {
+      y += 6;
+      doc.text(190, y, 'STORNiert am ' + datumDE(d.storniert), { size: 11, fett: true, farbe: [0.7, 0.1, 0.1], align: 'right' });
+    }
   }
 
   // --- Empfänger
@@ -493,7 +686,7 @@ function pdfBauen(art, d) {
     doc.text(124, y, zahlDE(p.stunden, 2), { size: 9, align: 'right' });
     doc.text(126, y, 'Std.', { size: 9 });
     doc.text(162, y, euroZahl(p.satz), { size: 9, align: 'right' });
-    doc.text(190, y, euroZahl(p.preis), { size: 9, align: 'right' });
+    doc.text(190, y, euroZahl(sgn * (Number(p.preis) || 0)), { size: 9, align: 'right' });
     y += zeilen.length * 4.2 + 2.6;
   }
 
@@ -504,21 +697,21 @@ function pdfBauen(art, d) {
   doc.linie(118, y, 190, y, { dicke: 0.4, farbe: [0.65, 0.65, 0.65] });
   y += 6;
   doc.text(118, y, 'Zwischensumme netto', { size: 9 });
-  doc.text(190, y, euroZahl(su.netto), { size: 9, align: 'right' });
+  doc.text(190, y, euroZahl(sgn * su.netto), { size: 9, align: 'right' });
   y += 5;
   if (su.rabatt > 0) {
     var rtxt = kurz('Rabatt ' + zahlSchlank(d.rabatt.prozent) + ' %' + (d.rabatt.text ? ' (' + d.rabatt.text + ')' : ''), 46);
     doc.text(118, y, rtxt, { size: 9 });
-    doc.text(190, y, '- ' + euroZahl(su.rabatt), { size: 9, align: 'right' });
+    doc.text(190, y, (storno ? '+ ' : '- ') + euroZahl(su.rabatt), { size: 9, align: 'right' });
     y += 5;
   }
   if (!klein) {
     doc.text(118, y, 'Umsatzsteuer 19 %', { size: 9 });
-    doc.text(190, y, euroZahl(su.mwst), { size: 9, align: 'right' });
+    doc.text(190, y, euroZahl(sgn * su.mwst), { size: 9, align: 'right' });
     y += 5;
   }
   doc.text(118, y, 'Gesamtbetrag', { size: 10.5, fett: true });
-  doc.text(190, y, euroZahl(su.brutto), { size: 10.5, fett: true, align: 'right' });
+  doc.text(190, y, euroZahl(sgn * su.brutto), { size: 10.5, fett: true, align: 'right' });
   y += 12;
 
   // --- Schlusstext (mit Seitenumbruch, sonst laeuft er unten aus der Seite)
@@ -527,9 +720,17 @@ function pdfBauen(art, d) {
   if (angebot) {
     if (d.gueltigBis) { platz(5); doc.text(20, y, 'Dieses Angebot ist gültig bis ' + datumDE(d.gueltigBis) + '.', { size: 9.5 }); y += 5; }
     platz(5); doc.text(20, y, 'Zahlungsziel: ' + ziel + ' Tage nach Rechnungserhalt.', { size: 9.5 }); y += 5;
+  } else if (storno) {
+    platz(5); doc.text(20, y, 'Hiermit stornieren wir die Rechnung Nr. ' + d.nummer + ' vom ' + datumDE(d.datum) + '.', { size: 9.5 }); y += 5;
+    platz(5); doc.text(20, y, 'Der Betrag wird nicht zur Zahlung faellig.', { size: 9.5 }); y += 5;
+    if (klein) { platz(5); doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
   } else {
-    if (d.faelligAm) { platz(5); doc.text(20, y, 'Zahlbar bis ' + datumDE(d.faelligAm) + ' (' + ziel + ' Tage).', { size: 9.5 }); y += 5; }
-    if (F.iban) { platz(5); doc.text(20, y, 'Bitte überweisen Sie den Betrag auf IBAN ' + F.iban + '.', { size: 9.5 }); y += 5; }
+    if (d.storniert) {
+      platz(5); doc.text(20, y, 'Diese Rechnung wurde am ' + datumDE(d.storniert) + ' storniert.', { size: 9.5 }); y += 5;
+    } else {
+      if (d.faelligAm) { platz(5); doc.text(20, y, 'Zahlbar bis ' + datumDE(d.faelligAm) + ' (' + ziel + ' Tage).', { size: 9.5 }); y += 5; }
+      if (F.iban) { platz(5); doc.text(20, y, 'Bitte überweisen Sie den Betrag auf IBAN ' + F.iban + '.', { size: 9.5 }); y += 5; }
+    }
     if (klein) { platz(5); doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
   }
   platz(11);
@@ -537,17 +738,18 @@ function pdfBauen(art, d) {
   doc.text(20, y, F.name, { size: 9.5 });
   y += 12;
 
-  // --- QR-Code zum Bezahlen (nur Rechnung)
-  if (!angebot && su.brutto > 0 && F.iban) {
+  // --- QR-Code zum Bezahlen (nur Rechnung, nicht bei Storno)
+  if (!angebot && !storno && !d.storniert && su.brutto > 0 && F.iban) {
     var qtext = epcQrText(d, su.brutto);
-    if (qtext) {
+    var qm = qtext ? qrMatrix(qtext) : null;
+    if (qm) {
       var qs = 34;
       if (y + qs + 14 > 268) { doc.neueSeite(); y = 25; }
       doc.text(20, y, 'Mit dem QR-Code bezahlen', { size: 9.5, fett: true });
       y += 4.6;
       doc.text(20, y, 'Banking-App öffnen, QR scannen – Betrag und Verwendungszweck stehen drin.', { size: 8, farbe: grau });
       y += 7;
-      qrInPdf(doc, qtext, 20, y, qs);
+      qrZeichnen(doc, qm, 20, y, qs);
       y += qs + 8;
     }
   }
@@ -573,9 +775,21 @@ function pdfBauen(art, d) {
   // --- Fusszeile auf jeder Seite
   for (var s = 0; s < doc.seiten.length; s++) {
     doc.seite = doc.seiten[s];
-    pdfFuss(doc, s + 1, doc.seiten.length);
+    pdfFuss(doc, s + 1, doc.seiten.length, F);
   }
   return doc.daten();
+}
+
+function pdfSonderzeichen(d) {
+  var teile = [], k = d.kunde || {}, F = d.firma || S.firma;
+  teile.push(k.name, k.strasse, k.ort, F.name, F.strasse, F.ort, F.tel, F.email);
+  (d.positionen || []).forEach(function (p) { teile.push(p.text || ''); });
+  if (d.rabatt && d.rabatt.text) teile.push(d.rabatt.text);
+  var gesehen = {}, out = [];
+  teile.join(' ').split('').forEach(function (ch) {
+    if (ch.charCodeAt(0) > 255 && !gesehen[ch]) { gesehen[ch] = 1; out.push(ch); }
+  });
+  return out;
 }
 
 function pdfTeilen(bytes, name) {
@@ -602,7 +816,8 @@ function pdfTeilen(bytes, name) {
 // ============================================================ Ansichten
 function kopfSetzen(titel, unter) {
   var F = S.firma;
-  var bild = bildOk(F.logo) ? '<img src="' + E(F.logo) + '" alt="Logo">' :
+  var lg = logoBild(F.logo);
+  var bild = lg ? '<img src="' + E(lg) + '" alt="Logo">' :
     '<div style="width:34px;height:34px;border-radius:9px;background:var(--blau);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">AG</div>';
   document.getElementById('kopf').innerHTML = bild +
     '<div><h1 class="t">' + E(titel) + '</h1><div class="z">' + E(unter || '') + '</div></div>';
@@ -669,7 +884,9 @@ function viewStart() {
   var nb = document.getElementById('ladefehler_neu');
   if (nb) nb.onclick = function () {
     if (!confirm('Beschaedigte Daten verwerfen und leer neu anfangen? Die Kopie bleibt in localStorage.')) return;
-    LADEFEHLER = null; speichern(); location.reload();
+    LADEFEHLER = null;
+    if (!speichern()) return;
+    location.reload();
   };
 }
 
@@ -713,16 +930,17 @@ function viewObjekte() {
 // ---------------------------------------------------------- Objekt-Formular
 function viewObjektForm(id) {
   leisteSetzen('objekte');
-  var o = id ? findeObjekt(id) : null;
-  if (id && !o) { location.hash = '#/objekte'; return; }
-  var neu = !o;
-  if (neu) o = { id: uid(), name: '', kunde: '', strasse: '', plz: '', ort: '', flaeche: '', zustand: 'normal', zugang: '', notiz: '', fotos: [] };
+  var orig = id ? findeObjekt(id) : null;
+  if (id && !orig) { location.hash = '#/objekte'; return; }
+  var neu = !orig;
+  var o = neu ? { id: uid(), name: '', kunde: '', strasse: '', plz: '', ort: '', flaeche: '', zustand: 'normal', zugang: '', notiz: '', fotos: [] }
+              : JSON.parse(JSON.stringify(orig));
+  var neueFotos = [];   // erst beim Speichern in die Datenbank
 
   kopfSetzen(neu ? 'Neues Objekt' : 'Objekt', o.name || '');
 
   var zust = ['leicht', 'normal', 'stark'].map(function (z) {
-    return '<option value="' + z + '"' + (o.zustand === z ? ' selected' : '') + '>' +
-      ({ leicht: 'leicht verschmutzt', normal: 'normal', stark: 'stark verschmutzt' })[z] + '</option>';
+    return '<option value="' + z + '"' + (o.zustand === z ? ' selected' : '') + '>' + ZUSTAND[z] + '</option>';
   }).join('');
 
   var h = '<div class="karte">' +
@@ -748,27 +966,31 @@ function viewObjektForm(id) {
   }
   document.getElementById('app').innerHTML = h;
 
-  // Fotos liegen in IndexedDB, im Objekt steht nur die Kennung.
-  // (Sonst waere localStorage nach ~30 Fotos voll - 5 MB Grenze.)
   function fotosZeigen() {
     var box = document.getElementById('fotos');
     if (!o.fotos.length) { box.innerHTML = '<span class="klein">noch keine Fotos</span>'; return; }
-    Promise.all(o.fotos.map(function (id) { return FOTOS.holen(id).catch(function () { return null; }); }))
-      .then(function (fs) {
-        fs = fs.filter(Boolean);
-        box.innerHTML = fs.map(function (f) {
-          return '<div class="f"><img src="' + E(bildOk(f.url) ? f.url : '') + '" alt=""><button class="x" data-f="' + E(f.id) + '">×</button></div>';
-        }).join('');
-        box.querySelectorAll('.x').forEach(function (b) {
-          b.onclick = function () {
-            var fid = b.getAttribute('data-f');
-            o.fotos = o.fotos.filter(function (x) { return x !== fid; });
-            FOTOS.loeschen(fid);
-            speichern();
-            fotosZeigen();
-          };
-        });
+    var neuMap = {};
+    neueFotos.forEach(function (f) { neuMap[f.id] = f; });
+    Promise.all(o.fotos.map(function (fid) {
+      if (neuMap[fid]) return Promise.resolve(neuMap[fid]);
+      return FOTOS.holen(fid).catch(function () { return null; });
+    })).then(function (fs) {
+      fs = fs.filter(function (f) { return f && bildOk(f.url); });
+      box.innerHTML = fs.map(function (f) {
+        return '<div class="f"><img src="' + E(f.url) + '" alt=""><button class="x" data-f="' + E(f.id) + '">×</button></div>';
+      }).join('');
+      box.querySelectorAll('.x').forEach(function (b) {
+        b.onclick = function () {
+          var fid = b.getAttribute('data-f');
+          o.fotos = o.fotos.filter(function (x) { return x !== fid; });
+          var ni = -1;
+          for (var q = 0; q < neueFotos.length; q++) if (neueFotos[q].id === fid) { ni = q; break; }
+          if (ni >= 0) neueFotos.splice(ni, 1);
+          else FOTOS.loeschen(fid).catch(function () {});
+          fotosZeigen();
+        };
       });
+    });
   }
   fotosZeigen();
 
@@ -777,41 +999,54 @@ function viewObjektForm(id) {
     dateien.forEach(function (datei) {
       bildKlein(datei, 1280).then(function (b) {
         var f = { id: uid(), url: b.url, w: b.w, h: b.h, name: datei.name };
-        return FOTOS.legen(f).then(function () {
-          o.fotos.push(f.id);
-          speichern();
-          fotosZeigen();
-        });
+        neueFotos.push(f);
+        o.fotos.push(f.id);
+        fotosZeigen();
       }).catch(function () { alert('Foto konnte nicht gespeichert werden: ' + datei.name); });
     });
     ev.target.value = '';
   };
 
   document.getElementById('speichern').onclick = function () {
-    o.name = document.getElementById('f_name').value.trim();
-    if (!o.name) { alert('Bitte einen Namen für das Objekt eingeben.'); return; }
-    o.kunde = document.getElementById('f_kunde').value.trim();
-    o.strasse = document.getElementById('f_strasse').value.trim();
-    o.plz = document.getElementById('f_plz').value.trim();
-    o.ort = document.getElementById('f_ort').value.trim();
-    o.flaeche = document.getElementById('f_flaeche').value;
-    if (o.flaeche !== '' && !(Number(o.flaeche) >= 0)) { alert('Fläche muss eine Zahl sein (nicht negativ).'); return; }
-    o.zustand = document.getElementById('f_zustand').value;
-    o.zugang = document.getElementById('f_zugang').value.trim();
-    o.notiz = document.getElementById('f_notiz').value.trim();
-    if (neu) S.objekte.unshift(o);
-    L = null;
-    speichern();
-    location.hash = neu ? ('#/objekt/' + o.id) : '#/objekte';
+    var d = {
+      name: document.getElementById('f_name').value.trim(),
+      kunde: document.getElementById('f_kunde').value.trim(),
+      strasse: document.getElementById('f_strasse').value.trim(),
+      plz: document.getElementById('f_plz').value.trim(),
+      ort: document.getElementById('f_ort').value.trim(),
+      flaeche: document.getElementById('f_flaeche').value,
+      zustand: document.getElementById('f_zustand').value,
+      zugang: document.getElementById('f_zugang').value.trim(),
+      notiz: document.getElementById('f_notiz').value.trim()
+    };
+    if (!d.name) { alert('Bitte einen Namen für das Objekt eingeben.'); return; }
+    if (d.flaeche !== '' && !(Number(d.flaeche) >= 0)) { alert('Fläche muss eine Zahl sein (nicht negativ).'); return; }
+
+    Promise.all(neueFotos.map(function (f) { return FOTOS.legen(f).catch(function () {}); })).then(function () {
+      if (neu) {
+        Object.keys(d).forEach(function (k) { o[k] = d[k]; });
+        S.objekte.unshift(o);
+      } else {
+        Object.keys(d).forEach(function (k) { orig[k] = d[k]; });
+        orig.fotos = o.fotos.slice();
+      }
+      L = null;
+      if (!speichern()) {
+        if (neu) S.objekte = S.objekte.filter(function (x) { return x.id !== o.id; });
+        return;
+      }
+      location.hash = neu ? ('#/objekt/' + o.id) : '#/objekte';
+    });
   };
 
   var w = document.getElementById('weg');
   if (w) w.onclick = function () {
-    if (!confirm('Objekt „' + (o.name || '') + '“ wirklich löschen?')) return;
-    o.fotos.forEach(function (fid) { FOTOS.loeschen(fid).catch(function () {}); });
-    S.objekte = S.objekte.filter(function (x) { return x.id !== o.id; });
+    if (!confirm('Objekt „' + (orig.name || '') + '“ wirklich löschen?')) return;
+    var vorher = S.objekte;
+    S.objekte = S.objekte.filter(function (x) { return x.id !== orig.id; });
+    if (!speichern()) { S.objekte = vorher; return; }
+    (orig.fotos || []).forEach(function (fid) { FOTOS.loeschen(fid).catch(function () {}); });
     L = null;
-    speichern();
     location.hash = '#/objekte';
   };
 }
@@ -914,13 +1149,17 @@ function viewLeistungen(objektId) {
   rechnen();
 
   document.getElementById('weiter').onclick = function () {
-    var positionen = [], gewaehlt = 0;
+    if (!(satzZahl() > 0)) {
+      alert('Bitte zuerst den Verrechnungssatz in den Einstellungen eintragen – er ist 0.');
+      return;
+    }
+    var positionen = [], gewaehlt = 0, leer = 0;
     Object.keys(DIENSTE).forEach(function (k) {
       var p = L.posten[k];
       if (!p.an) return;
       gewaehlt++;
       var st = stundenRechnen(k, p.flaeche, p.freq, o.zustand);
-      if (st <= 0) return;
+      if (st <= 0) { leer++; return; }
       st = Math.round(st * 100) / 100;
       var pos = {
         dienst: k, flaeche: Number(p.flaeche) || 0, frequenz: p.freq, pers: Number(p.pers) || 1,
@@ -934,6 +1173,8 @@ function viewLeistungen(objektId) {
       alert(gewaehlt ? 'Fläche oder Faktor fehlt — bitte prüfen.' : 'Bitte mindestens eine Leistung wählen.');
       return;
     }
+    if (leer > 0 && !confirm(leer + ' gewählte Position(en) haben keine Fläche oder keinen Faktor und werden nicht übernommen. Trotzdem weiter?')) return;
+    if (!o.kunde && !confirm('Kein Auftraggeber (Kunde) am Objekt eingetragen – es wird der Objektname verwendet. Trotzdem weiter?')) return;
     var a = {
       id: uid(), nummer: neueNummer('angebot'), datum: isoHeute(),
       gueltigBis: plusTage(isoHeute(), S.gueltig || 30),
@@ -964,12 +1205,13 @@ function positionsHtml(pos) {
 function margeHtml(pos, rabattProzent) {
   var m = margeBerechnen(pos, rabattProzent);
   var pz = function (v) { return '<span class="pz">(' + zahlDE(v, 0) + ' %)</span>'; };
-  return '<div class="marge"><div class="k">Bleibt pro Stunde</div>' +
+  return '<details class="karte"><summary><b>Marge / Kalkulation anzeigen</b> <span class="klein">(intern)</span></summary>' +
+    '<div class="marge"><div class="k">Bleibt pro Stunde</div>' +
     '<div class="v">' + euro(m.proStunde) + ' ' + pz(m.prozent) + '</div>' +
     '<div class="z"><span>Umsatz</span><b>' + euro(m.umsatz) + '</b></div>' +
     '<div class="z"><span>Personal</span><b>' + euro(m.personal) + ' ' + pz(m.anteilPersonal) + '</b></div>' +
     '<div class="z"><span>Material, Fahrt, Verwaltung</span><b>' + euro(m.neben) + ' ' + pz(m.anteilNeben) + '</b></div>' +
-    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div></div>';
+    '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div></div></details>';
 }
 
 function summenHtml(pos, rabatt, klein) {
@@ -1007,8 +1249,11 @@ function rabattBinden(a) {
     if (pr < 0) pr = 0;
     if (pr > 100) pr = 100;
     a.rabatt = { prozent: pr, text: text == null ? ((a.rabatt && a.rabatt.text) || '') : text };
-    speichern();
-    viewAngebot(a.id);
+    if (!speichern()) return;
+    var sb = document.getElementById('summenbox');
+    if (sb) sb.innerHTML = summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer);
+    var mb = document.getElementById('margebox');
+    if (mb) mb.innerHTML = margeHtml(a.positionen, a.rabatt && a.rabatt.prozent);
   }
   var p = document.getElementById('rb_proz'), t = document.getElementById('rb_text');
   if (p) p.onchange = function () { neu(p.value); };
@@ -1039,29 +1284,86 @@ function pdfKnopf(bytes, name) {
   }
 }
 
+function firmaText(f) {
+  f = f || {};
+  return JSON.stringify([f.name, f.strasse, f.plz, f.ort, f.tel, f.email,
+    f.steuernummer, f.ustid, f.iban, !!f.kleinunternehmer, f.logo || '']);
+}
+function firmaAktuellHtml(d) {
+  if (!d.firma || firmaText(d.firma) === firmaText(S.firma)) return '';
+  return '<div class="warn">Die Firmendaten auf diesem Beleg weichen von den Einstellungen ab.<br><br>' +
+    '<button class="knopf hell klein" id="firma_neu">Aktuelle Firmendaten uebernehmen</button></div>';
+}
+function firmaAktuellBinden(d) {
+  var b = document.getElementById('firma_neu');
+  if (!b) return;
+  b.onclick = function () {
+    d.firma = JSON.parse(JSON.stringify(S.firma));
+    if (!speichern()) return;
+    route();
+  };
+}
+function kundeBearbeitenHtml(d) {
+  var k = d.kunde || {};
+  return '<details class="karte"><summary><b>Kunde bearbeiten</b></summary>' +
+    '<div class="feld" style="margin-top:10px"><label>Name</label><input id="kb_name" value="' + E(k.name || '') + '"></div>' +
+    '<div class="feld"><label>Strasse</label><input id="kb_strasse" value="' + E(k.strasse || '') + '"></div>' +
+    '<div class="reihe"><div class="feld"><label>PLZ</label><input id="kb_plz" value="' + E(k.plz || '') + '"></div>' +
+    '<div class="feld"><label>Ort</label><input id="kb_ort" value="' + E(k.ort || '') + '"></div></div>' +
+    '<button class="knopf hell klein" id="kb_save">Kunde speichern</button>' +
+  '</details>';
+}
+function kundeBinden(d) {
+  var b = document.getElementById('kb_save');
+  if (!b) return;
+  b.onclick = function () {
+    d.kunde = {
+      name: document.getElementById('kb_name').value.trim(),
+      strasse: document.getElementById('kb_strasse').value.trim(),
+      plz: document.getElementById('kb_plz').value.trim(),
+      ort: document.getElementById('kb_ort').value.trim()
+    };
+    if (!speichern()) return;
+    alert('Kunde gespeichert.');
+    route();
+  };
+}
+function pdfBereit(d) {
+  var sz = pdfSonderzeichen(d);
+  if (sz.length && !confirm('Diese Zeichen kann das PDF nicht darstellen und ersetzt sie: ' +
+      sz.join(' ') + '. Trotzdem PDF erzeugen?')) return false;
+  return true;
+}
+
 function viewAngebot(id) {
   leisteSetzen('angebote');
   var a = findeAngebot(id);
   if (!a) { location.hash = '#/'; return; }
   kopfSetzen('Angebot ' + a.nummer, a.kunde && a.kunde.name || '');
 
-  var h = '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
+  var h = firmaAktuellHtml(a);
+  h += '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
     '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span></div>';
   h += positionsHtml(a.positionen);
-  h += summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer);
-  h += margeHtml(a.positionen, a.rabatt && a.rabatt.prozent);
+  h += '<div id="summenbox">' + summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer) + '</div>';
+  h += '<div id="margebox">' + margeHtml(a.positionen, a.rabatt && a.rabatt.prozent) + '</div>';
   h += rabattHtml(a);
+  h += kundeBearbeitenHtml(a);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
   h += '<button class="knopf" id="rechnung">🧾 Rechnung daraus machen</button>';
   h += '<button class="knopf rot" id="weg">Angebot löschen</button>';
   document.getElementById('app').innerHTML = h;
   rabattBinden(a);
+  firmaAktuellBinden(a);
+  kundeBinden(a);
 
   document.getElementById('pdf').onclick = function () {
+    if (!pdfBereit(a)) return;
     pdfKnopf(pdfBauen('angebot', a), 'Angebot-' + a.nummer + '.pdf');
   };
   document.getElementById('pdf2').onclick = function () {
+    if (!pdfBereit(a)) return;
     var bytes = pdfBauen('angebot', a);
     var blob = new Blob([bytes], { type: 'application/pdf' });
     var u = document.createElement('a');
@@ -1075,21 +1377,19 @@ function viewAngebot(id) {
     var ld = prompt('Leistungsdatum (TT.MM.JJJJ):', datumDE(isoHeute()));
     if (ld == null) return;
     var lt = String(ld).trim().split('.');
-    if (lt.length !== 3 || lt[2].length !== 4 || !(Number(lt[0]) > 0) || !(Number(lt[1]) > 0)) {
-      alert('Bitte das Datum als TT.MM.JJJJ eingeben.'); return;
-    }
-    var liso = lt[2] + '-' + ('0' + lt[1]).slice(-2) + '-' + ('0' + lt[0]).slice(-2);
+    var liso = lt.length === 3 ? datumAusDE(lt[0], lt[1], lt[2]) : '';
+    if (!liso) { alert('Bitte ein gueltiges Datum als TT.MM.JJJJ eingeben.'); return; }
     if (!confirm('Rechnung aus Angebot ' + a.nummer + ' machen?')) return;
     var r = {
       id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
       leistungsdatum: liso,
-      faelligAm: plusTage(isoHeute(), S.zahlungsziel || 14),
+      faelligAm: plusTage(isoHeute(), a.zahlungsziel || S.zahlungsziel || 14),
       angebotId: a.id,
       kunde: JSON.parse(JSON.stringify(a.kunde || {})),
       positionen: JSON.parse(JSON.stringify(a.positionen || [])),
       rabatt: a.rabatt ? { prozent: a.rabatt.prozent || 0, text: a.rabatt.text || '' } : { prozent: 0, text: '' },
-      firma: JSON.parse(JSON.stringify(a.firma || S.firma)),
-      zahlungsziel: S.zahlungsziel,
+      firma: JSON.parse(JSON.stringify(S.firma)),
+      zahlungsziel: a.zahlungsziel || S.zahlungsziel,
       agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
     };
     S.rechnungen.unshift(r);
@@ -1098,8 +1398,9 @@ function viewAngebot(id) {
   };
   document.getElementById('weg').onclick = function () {
     if (!confirm('Angebot ' + a.nummer + ' löschen?')) return;
+    var vorher = S.angebote;
     S.angebote = S.angebote.filter(function (x) { return x.id !== a.id; });
-    speichern();
+    if (!speichern()) { S.angebote = vorher; return; }
     location.hash = '#/';
   };
 }
@@ -1125,24 +1426,33 @@ function viewRechnung(id) {
   if (!r) { location.hash = '#/rechnungen'; return; }
   kopfSetzen('Rechnung ' + r.nummer, r.kunde && r.kunde.name || '');
 
-  var h = pflichtWarnung(r, r.firma || S.firma);
-  if (r.storniert) h += '<div class="warn"><b>Storniert</b> am ' + datumDE(r.storniert) + '. Die Rechnung bleibt zur Aufbewahrung stehen.</div>';
+  var h = firmaAktuellHtml(r);
+  h += pflichtWarnung(r, r.firma || S.firma);
+  if (r.storniert) h += '<div class="warn"><b>Storniert</b> am ' + datumDE(r.storniert) +
+    (r.stornoNummer ? ' (Stornonummer ' + E(r.stornoNummer) + ')' : '') +
+    '. Die Rechnung bleibt zur Aufbewahrung stehen.</div>';
   h += '<div class="karte eng"><b>' + E(r.nummer) + '</b> · ' + datumDE(r.datum) +
     '<br><span class="klein">' + E(r.kunde && r.kunde.name || '') + ' · zahlbar bis ' + datumDE(r.faelligAm) + '</span></div>';
   h += positionsHtml(r.positionen);
-  h += summenHtml(r.positionen, r.rabatt, (r.firma || S.firma).kleinunternehmer);
-  h += margeHtml(r.positionen, r.rabatt && r.rabatt.prozent);
+  h += '<div id="summenbox">' + summenHtml(r.positionen, r.rabatt, (r.firma || S.firma).kleinunternehmer) + '</div>';
+  h += '<div id="margebox">' + margeHtml(r.positionen, r.rabatt && r.rabatt.prozent) + '</div>';
+  if (!r.storniert) h += kundeBearbeitenHtml(r);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
+  if (r.storniert) h += '<button class="knopf hell" id="stornopdf">Stornobeleg (PDF)</button>';
   if (!r.storniert) h += '<button class="knopf rot" id="storno">Rechnung stornieren</button>';
   document.getElementById('app').innerHTML = h;
+  firmaAktuellBinden(r);
+  if (!r.storniert) kundeBinden(r);
 
   document.getElementById('pdf').onclick = function () {
     if (pflichtWarnung(r, r.firma || S.firma) && !confirm('Pflichtangaben fehlen (siehe oben). Trotzdem PDF erzeugen?')) return;
+    if (!pdfBereit(r)) return;
     pdfKnopf(pdfBauen('rechnung', r), 'Rechnung-' + r.nummer + '.pdf');
   };
   document.getElementById('pdf2').onclick = function () {
     if (pflichtWarnung(r, r.firma || S.firma) && !confirm('Pflichtangaben fehlen (siehe oben). Trotzdem PDF erzeugen?')) return;
+    if (!pdfBereit(r)) return;
     var bytes = pdfBauen('rechnung', r);
     var blob = new Blob([bytes], { type: 'application/pdf' });
     var u = document.createElement('a');
@@ -1150,16 +1460,45 @@ function viewRechnung(id) {
     document.body.appendChild(u); u.click();
     setTimeout(function () { URL.revokeObjectURL(u.href); u.remove(); }, 1500);
   };
+  var stb = document.getElementById('stornopdf');
+  if (stb) stb.onclick = function () {
+    pdfKnopf(pdfBauen('storno', r), 'Storno-' + (r.stornoNummer || r.nummer) + '.pdf');
+  };
   var sb = document.getElementById('storno');
   if (sb) sb.onclick = function () {
     if (!confirm('Rechnung ' + r.nummer + ' stornieren? Sie bleibt erhalten und wird als storniert markiert.')) return;
+    var altS = r.storniert, altN = r.stornoNummer;
     r.storniert = isoHeute();
-    speichern();
+    if (!r.stornoNummer) r.stornoNummer = neueNummer('storno');
+    if (!speichern()) { r.storniert = altS; r.stornoNummer = altN; return; }
     viewRechnung(r.id);
   };
 }
 
 // ---------------------------------------------------------- Einstellungen
+function kopienHtml() {
+  var keys = [];
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && (k.indexOf(KEY + '-vorher') === 0 || k.indexOf(KEY + '-defekt-') === 0)) keys.push(k);
+    }
+  } catch (e) {}
+  if (!keys.length) return '<p class="klein">Keine alten Kopien im Speicher.</p>';
+  return '<p class="klein">Alte Kopien im Speicher (enthalten Kundendaten – können zurückgeholt oder gelöscht werden):</p>' +
+    keys.map(function (k) {
+      var kb = 0;
+      try { kb = Math.round((localStorage.getItem(k) || '').length / 1024); } catch (e) {}
+      return '<div class="karte eng" style="margin-bottom:8px">' +
+        '<div style="font-weight:700">' + E(k.replace(KEY, 'Stand')) + '</div>' +
+        '<div class="klein">' + kb + ' KB</div>' +
+        '<div class="reihe" style="margin-top:8px">' +
+        '<button class="knopf hell klein" data-kop="' + E(k) + '" data-tu="hol">Zurückholen</button>' +
+        '<button class="knopf rot klein" data-kop="' + E(k) + '" data-tu="weg">Löschen</button>' +
+        '</div></div>';
+    }).join('');
+}
+
 function viewEinstellungen() {
   leisteSetzen('einstellungen');
   kopfSetzen('Einstellungen', 'Firma, Zahlen, Faktoren');
@@ -1176,8 +1515,9 @@ function viewEinstellungen() {
     '<div class="feld"><label>USt-ID</label><input id="e_ustid" value="' + E(F.ustid) + '"></div>' +
     '<div class="feld"><label>IBAN</label><input id="e_iban" value="' + E(F.iban) + '"></div>' +
     '<div class="feld"><label>Logo</label><input type="file" id="e_logo" accept="image/*"></div>' +
-    '<p class="klein" id="logozeile">' + (F.logo ? 'Logo gesetzt' : 'kein Logo') + '</p>' +
+    '<p class="klein" id="logozeile">' + (logoBild(F.logo) ? 'Logo gesetzt' : 'kein Logo') + '</p>' +
     '<div class="feld"><label><input type="checkbox" id="e_klein" ' + (F.kleinunternehmer ? 'checked' : '') + ' style="width:22px;height:22px;vertical-align:-4px"> Kleinunternehmer (§ 19 UStG)</label></div>' +
+    '<p class="klein" style="margin-top:8px">Hinweis: Bei Leistungen an Unternehmer, die selbst Gebäudereinigung erbringen, kann § 13b UStG gelten (Steuerschuld des Leistungsempfängers). Bitte mit dem Steuerberater klären.</p>' +
     '</div>';
 
   h += '<div class="karte"><h3>Meine Zahlen</h3>' +
@@ -1220,14 +1560,61 @@ function viewEinstellungen() {
     '<input type="file" id="e_einlesen" accept="application/json,.json" style="display:none">' +
     '</div>';
 
+  h += '<div class="karte"><h3>Kopien &amp; Daten</h3>' + kopienHtml() +
+    '<button class="knopf rot" id="e_allesweg">Alle Daten löschen</button>' +
+    '</div>';
+
   h += '<button class="knopf gruen" id="e_speichern">Speichern</button>';
   h += '<p class="klein">Pflichtangaben und Kleinunternehmerregelung klärt der Betrieb mit seinem Steuerberater. Die App gibt keine Rechtsberatung.</p>';
 
   document.getElementById('app').innerHTML = h;
 
+  document.querySelectorAll('[data-kop]').forEach(function (b) {
+    b.onclick = function () {
+      var k = b.getAttribute('data-kop');
+      if (b.getAttribute('data-tu') === 'weg') {
+        if (!confirm('Kopie wirklich löschen?')) return;
+        try { localStorage.removeItem(k); } catch (e) {}
+        route();
+      } else {
+        if (!confirm('Diese Kopie als aktuellen Stand zurückholen? Der jetzige Stand wird vorher gesichert.')) return;
+        try {
+          localStorage.setItem(KEY + '-vorher', localStorage.getItem(KEY) || '');
+          localStorage.setItem(KEY, localStorage.getItem(k) || '');
+        } catch (e) { alert('Fehler: ' + e); return; }
+        location.reload();
+      }
+    };
+  });
+
+  document.getElementById('e_allesweg').onclick = function () {
+    if (!confirm('Wirklich ALLE Daten löschen? Firmendaten, Objekte, Angebote, Rechnungen, Fotos und Kopien. Das lässt sich nicht rückgängig machen.')) return;
+    if (!confirm('Letzte Warnung: wirklich alles löschen?')) return;
+    try {
+      var weg = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('alpha-glanz-angebote') === 0) weg.push(k);
+      }
+      weg.forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) {}
+    FOTOS.alle().then(function (alle) {
+      return Promise.all((alle || []).map(function (f) { return FOTOS.loeschen(f.id).catch(function () {}); }));
+    }).catch(function () {}).then(function () { location.reload(); });
+  };
+
   document.getElementById('e_sicherung').onclick = function () {
     var of = document.getElementById('e_ohnefotos');
-    sicherungErstellen(!!(of && of.checked)).then(function (text) { sicherungTeilen(text); });
+    sicherungErstellen(!!(of && of.checked)).then(function (text) {
+      return sicherungTeilen(text);
+    }).then(function (ok) {
+      if (!ok) return;
+      S.letzteSicherung = isoHeute();
+      speichern();
+      alert('Sicherung erstellt.');
+    }).catch(function (e) {
+      alert('Sicherung fehlgeschlagen: ' + (e && e.message || e));
+    });
   };
 
   document.getElementById('e_einlesen').onchange = function (ev) {
@@ -1251,8 +1638,11 @@ function viewEinstellungen() {
     var d = ev.target.files && ev.target.files[0];
     if (!d) return;
     bildKlein(d, 800).then(function (b) {
-      S.firma.logo = b.url; S.firma.logoW = b.w; S.firma.logoH = b.h;
-      speichern();
+      if (!S.logos) S.logos = {};
+      var lid = 'l' + Object.keys(S.logos).length + '-' + uid().slice(1, 6);
+      S.logos[lid] = b.url;
+      S.firma.logo = lid; S.firma.logoW = b.w; S.firma.logoH = b.h;
+      if (!speichern()) return;
       document.getElementById('logozeile').textContent = 'Logo gesetzt (' + b.w + '×' + b.h + ') – nach dem Speichern aktiv.';
     }).catch(function () { alert('Logo konnte nicht gelesen werden.'); });
   };
@@ -1268,29 +1658,52 @@ function viewEinstellungen() {
     document.querySelectorAll('.e_zust').forEach(function (i) { if (!(Number(i.value) > 0)) zustOk = false; });
     if (!fakOk) { alert('Faktoren (Minuten pro m²) müssen größer als 0 sein.'); return; }
     if (!zustOk) { alert('Zustands-Faktoren müssen größer als 0 sein.'); return; }
-    F.name = document.getElementById('e_name').value.trim();
-    F.strasse = document.getElementById('e_strasse').value.trim();
-    F.plz = document.getElementById('e_plz').value.trim();
-    F.ort = document.getElementById('e_ort').value.trim();
-    F.tel = document.getElementById('e_tel').value.trim();
-    F.email = document.getElementById('e_email').value.trim();
-    F.steuernummer = document.getElementById('e_stnr').value.trim();
-    F.ustid = document.getElementById('e_ustid').value.trim();
-    F.iban = document.getElementById('e_iban').value.trim();
-    F.kleinunternehmer = document.getElementById('e_klein').checked;
-    if (F.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(F.email)) { alert('Die E-Mail-Adresse sieht nicht richtig aus.'); return; }
-    if (F.plz && !/^\d{5}$/.test(F.plz)) { alert('Die PLZ muss aus 5 Ziffern bestehen.'); return; }
-    if (F.iban && !ibanOk(F.iban)) { alert('Die IBAN stimmt nicht (Prüfziffer). Bitte prüfen.'); return; }
+
+    // erst lesen und pruefen, dann alles auf einmal schreiben
+    var neu = {
+      name: document.getElementById('e_name').value.trim(),
+      strasse: document.getElementById('e_strasse').value.trim(),
+      plz: document.getElementById('e_plz').value.trim(),
+      ort: document.getElementById('e_ort').value.trim(),
+      tel: document.getElementById('e_tel').value.trim(),
+      email: document.getElementById('e_email').value.trim(),
+      steuernummer: document.getElementById('e_stnr').value.trim(),
+      ustid: document.getElementById('e_ustid').value.trim(),
+      iban: document.getElementById('e_iban').value.trim(),
+      kleinunternehmer: document.getElementById('e_klein').checked
+    };
+    if (!neu.name) { alert('Bitte einen Firmennamen eingeben.'); return; }
+    if (neu.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(neu.email)) { alert('Die E-Mail-Adresse sieht nicht richtig aus.'); return; }
+    if (neu.plz && !/^\d{5}$/.test(neu.plz)) { alert('Die PLZ muss aus 5 Ziffern bestehen.'); return; }
+    if (neu.iban && !ibanOk(neu.iban)) { alert('Die IBAN stimmt nicht (Prüfziffer). Bitte prüfen.'); return; }
+
+    var fak = {}, zust = {};
+    document.querySelectorAll('.e_fak').forEach(function (i) { fak[i.getAttribute('data-k')] = Number(i.value); });
+    document.querySelectorAll('.e_zust').forEach(function (i) { zust[i.getAttribute('data-z')] = Number(i.value); });
+
+    var vorher = JSON.stringify({ firma: S.firma, satz: S.satz, faktoren: S.faktoren, zustand: S.zustand,
+      zahlungsziel: S.zahlungsziel, gueltig: S.gueltig, rabattVorschlaege: S.rabattVorschlaege,
+      eingerichtet: S.eingerichtet });
+
+    Object.keys(neu).forEach(function (k) { F[k] = neu[k]; });
     S.satz.verrechnungssatz = String(satzV);
     S.satz.lohn = String(lohnV);
     S.satz.neben = String(nebenV);
-    document.querySelectorAll('.e_fak').forEach(function (i) { S.faktoren[i.getAttribute('data-k')] = i.value; });
-    document.querySelectorAll('.e_zust').forEach(function (i) { S.zustand[i.getAttribute('data-z')] = i.value; });
+    Object.keys(fak).forEach(function (k) { S.faktoren[k] = fak[k]; });
+    Object.keys(zust).forEach(function (k) { S.zustand[k] = zust[k]; });
     S.zahlungsziel = Math.max(1, Math.round(Number(document.getElementById('e_zahl').value) || 14));
     S.gueltig = Math.max(1, Math.round(Number(document.getElementById('e_gueltig').value) || 30));
     S.rabattVorschlaege = document.getElementById('e_rabatt').value.trim() || '5, 10, 15';
     S.eingerichtet = !!(F.name && Number(S.satz.verrechnungssatz) > 0);
-    speichern();
+
+    if (!speichern()) {
+      var v = JSON.parse(vorher);
+      Object.keys(v.firma).forEach(function (k) { S.firma[k] = v.firma[k]; });
+      S.satz = v.satz; S.faktoren = v.faktoren; S.zustand = v.zustand;
+      S.zahlungsziel = v.zahlungsziel; S.gueltig = v.gueltig;
+      S.rabattVorschlaege = v.rabattVorschlaege; S.eingerichtet = v.eingerichtet;
+      return;
+    }
     alert('Gespeichert.');
     location.hash = '#/';
   };
@@ -1311,9 +1724,10 @@ function viewAgb() {
   document.getElementById('app').innerHTML = h;
 
   document.getElementById('agb_speichern').onclick = function () {
+    var altT = S.agb.text, altA = S.agb.an;
     S.agb.text = document.getElementById('agb_text').value;
     S.agb.an = document.getElementById('agb_an').checked;
-    speichern();
+    if (!speichern()) { S.agb.text = altT; S.agb.an = altA; return; }
     document.getElementById('agb_status').textContent = S.agb.an && S.agb.text ? 'AGB werden angehängt.' : 'AGB werden nicht angehängt.';
     alert('Gespeichert.');
   };
@@ -1350,20 +1764,27 @@ if (/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) window.__ag = {
   sicherungEinlesen: sicherungEinlesen
 };
 
+// Schutz: nicht neu laden, wenn gerade irgendwo etwas eingetippt wurde
+var schmutzig = false;
+document.addEventListener('input', function (e) {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) schmutzig = true;
+}, true);
+
 window.addEventListener('storage', function (e) {
-  if (e.key === KEY) location.reload();
+  if (e.key === KEY && !schmutzig) location.reload();
 });
 window.addEventListener('hashchange', route);
 window.addEventListener('load', function () {
   if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
   route();
+  fotosAufraeumen();
   if ('serviceWorker' in navigator) {
     // Update: neuer Service Worker uebernimmt -> Seite laedt sich selbst neu
     var hatteController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (!hatteController) { hatteController = true; return; }   // erste Installation
       var a = document.activeElement;
-      if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;    // nicht mitten in einer Eingabe neu laden
+      if (schmutzig || (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) return;   // nicht mitten in einer Eingabe neu laden
       location.reload();
     });
     navigator.serviceWorker.register('sw.js').then(function (reg) {
