@@ -1750,26 +1750,6 @@ function route() {
   viewStart();
 }
 
-// Kleiner Zugang fuer Pruefungen — nur lokal (127.0.0.1 / localhost), nicht in der Live-App
-if (/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) window.__ag = {
-  S: function () { return S; },
-  speichern: speichern,
-  pdfBauen: pdfBauen,
-  stunden: stundenRechnen,
-  summe: summeRechnen,
-  marge: margeBerechnen,
-  positionText: positionText,
-  epcQrText: epcQrText,
-  sicherungErstellen: sicherungErstellen,
-  sicherungEinlesen: sicherungEinlesen
-};
-
-// Schutz: nicht neu laden, wenn gerade irgendwo etwas eingetippt wurde
-var schmutzig = false;
-document.addEventListener('input', function (e) {
-  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) schmutzig = true;
-}, true);
-
 window.addEventListener('storage', function (e) {
   if (e.key === KEY && !schmutzig) location.reload();
 });
