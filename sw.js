@@ -1,11 +1,14 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v10';
-var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest',
-               './icons/icon-192.png', './icons/icon-512.png'];
+var CACHE = 'ag-angebote-v13';
+var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest'];
+var BILDER = ['./icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(DATEIEN); })
-    .then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(CACHE).then(function (c) {
+    return c.addAll(DATEIEN).then(function () {
+      return Promise.all(BILDER.map(function (u) { return c.add(u).catch(function () {}); }));
+    });
+  }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener('activate', function (e) {
@@ -24,7 +27,9 @@ self.addEventListener('fetch', function (e) {
   if (e.request.mode === 'navigate') {
     e.respondWith(
       fetch(e.request).then(function (ant) {
-        if (ant && ant.ok) {
+        var basis = new URL('./', self.location).pathname;
+        var appPfad = (url.pathname === basis || url.pathname === basis + 'index.html');
+        if (ant && ant.ok && appPfad) {
           var kopie = ant.clone();
           e.waitUntil(caches.open(CACHE).then(function (c) { return c.put('./index.html', kopie); }));
         }
