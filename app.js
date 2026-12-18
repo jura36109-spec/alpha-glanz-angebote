@@ -24,12 +24,22 @@ function frisch() {
     rabattVorschlaege: '5, 10, 15',
     agb: { text: '', an: false },
     objekte: [], angebote: [], rechnungen: [],
-    zaehler: { angebot: {}, rechnung: {} }
+    zaehler: { angebot: {}, rechnung: {} },
+    letzteSicherung: null
   };
 }
 
-var S;
-try { S = JSON.parse(localStorage.getItem(KEY) || 'null') || frisch(); } catch (e) { S = frisch(); }
+var S, LADEFEHLER = null;
+(function () {
+  var roh = localStorage.getItem(KEY);
+  if (!roh) { S = frisch(); return; }
+  try { S = JSON.parse(roh) || frisch(); }
+  catch (e) {
+    try { localStorage.setItem(KEY + '-defekt-' + Date.now(), roh); } catch (e2) {}
+    LADEFEHLER = String(e && e.message || e);
+    S = frisch();
+  }
+})();
 (function mischen() {
   var d = frisch();
   for (var k in d) if (S[k] === undefined) S[k] = d[k];
@@ -42,8 +52,9 @@ try { S = JSON.parse(localStorage.getItem(KEY) || 'null') || frisch(); } catch (
 })();
 
 function speichern() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch (e) { alert('Speichern fehlgeschlagen: ' + e); }
+  if (LADEFEHLER) return false;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
+  catch (e) { alert('Speichern fehlgeschlagen: ' + e); return false; }
 }
 
 // ============================================================ Helfer
@@ -51,6 +62,9 @@ function E(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
+}
+function bildOk(u) {
+  return typeof u === 'string' && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(u);
 }
 function euro(n) {
   if (n === '' || n == null || isNaN(n)) return '–';
@@ -71,7 +85,8 @@ function isoHeute() {
 function datumDE(iso) {
   if (!iso) return '';
   var t = String(iso).split('-');
-  return t.length === 3 ? t[2] + '.' + t[1] + '.' + t[0] : iso;
+  if (t.length !== 3 || !/^\d{4}$/.test(t[0]) || !/^\d{2}$/.test(t[1]) || !/^\d{2}$/.test(t[2])) return '';
+  return t[2] + '.' + t[1] + '.' + t[0];
 }
 function plusTage(iso, tage) {
   var d = new Date(iso + 'T12:00:00');
@@ -243,6 +258,8 @@ function dataUrlBytes(url) {
 // Zum Weitergeben (WhatsApp, Drive) und fuer den Geraetewechsel.
 function sicherungErstellen() {
   return FOTOS.alle().catch(function () { return []; }).then(function (fotos) {
+    S.letzteSicherung = isoHeute();
+    try { speichern(); } catch (e) {}
     var paket = { app: 'alpha-glanz-angebote', version: 1, datum: new Date().toISOString(),
                   daten: S, fotos: fotos || [] };
     return JSON.stringify(paket);
@@ -263,22 +280,54 @@ function sicherungTeilen(text) {
   return Promise.resolve();
 }
 
+function datenPruefen(d) {
+  if (!d || typeof d !== 'object') throw new Error('Sicherung ohne Daten.');
+  function txt(v) { return v == null ? '' : (typeof v === 'string' ? v : String(v)); }
+  var out = frisch(), k, df = d.firma || {}, ds = d.satz || {}, dfa = d.faktoren || {}, dzu = d.zustand || {};
+  for (k in out.firma) {
+    if (k === 'logo') out.firma.logo = bildOk(df.logo) ? df.logo : null;
+    else if (k === 'logoW' || k === 'logoH') out.firma[k] = Number(df[k]) || 0;
+    else if (k === 'kleinunternehmer') out.firma[k] = !!df[k];
+    else out.firma[k] = txt(df[k]);
+  }
+  for (k in out.satz) out.satz[k] = txt(ds[k]);
+  for (k in out.faktoren) out.faktoren[k] = Number(dfa[k]) || out.faktoren[k];
+  for (k in out.zustand) out.zustand[k] = Number(dzu[k]) || out.zustand[k];
+  out.zahlungsziel = Number(d.zahlungsziel) || 14;
+  out.gueltig = Number(d.gueltig) || 30;
+  out.rabattVorschlaege = txt(d.rabattVorschlaege) || '5, 10, 15';
+  out.agb = { an: !!(d.agb && d.agb.an), text: txt(d.agb && d.agb.text) };
+  out.eingerichtet = !!d.eingerichtet;
+  out.letzteSicherung = typeof d.letzteSicherung === 'string' ? d.letzteSicherung : null;
+  function liste(a) {
+    if (!Array.isArray(a)) return [];
+    return a.filter(function (x) { return x && typeof x === 'object' && typeof x.id === 'string'; });
+  }
+  out.objekte = liste(d.objekte);
+  out.angebote = liste(d.angebote);
+  out.rechnungen = liste(d.rechnungen);
+  out.zaehler = { angebot: {}, rechnung: {} };
+  if (d.zaehler) ['angebot', 'rechnung'].forEach(function (art) {
+    var q = d.zaehler[art] || {};
+    for (var j in q) if (/^\d{4}$/.test(j)) out.zaehler[art][j] = Number(q[j]) || 0;
+  });
+  return out;
+}
+
 function sicherungEinlesen(text) {
   var paket = JSON.parse(text);
   if (!paket || paket.app !== 'alpha-glanz-angebote' || !paket.daten) {
     throw new Error('Das ist keine Sicherung dieser App.');
   }
-  S = paket.daten;
-  var d = frisch();
-  for (var k in d) if (S[k] === undefined) S[k] = d[k];
-  for (k in d.firma) if (S.firma[k] === undefined) S.firma[k] = d.firma[k];
-  for (k in d.satz) if (S.satz[k] === undefined) S.satz[k] = d.satz[k];
-  for (k in d.faktoren) if (S.faktoren[k] === undefined) S.faktoren[k] = d.faktoren[k];
-  for (k in d.zustand) if (S.zustand[k] === undefined) S.zustand[k] = d.zustand[k];
-  speichern();
-  var fotos = paket.fotos || [];
-  return Promise.all(fotos.map(function (f) { return FOTOS.legen(f).catch(function () {}); }))
-    .then(function () { return fotos.length; });
+  var daten = datenPruefen(paket.daten);
+  try { localStorage.setItem(KEY + '-vorher', JSON.stringify(S)); } catch (e) {}
+  S = daten;
+  if (!speichern()) throw new Error('Speichern fehlgeschlagen.');
+  var fotos = Array.isArray(paket.fotos) ? paket.fotos.filter(function (f) { return f && typeof f.id === 'string'; }) : [];
+  var ok = 0;
+  return Promise.all(fotos.map(function (f) {
+    return FOTOS.legen(f).then(function () { ok++; }).catch(function () {});
+  })).then(function () { return ok; });
 }
 
 // ============================================================ PDF
@@ -339,7 +388,8 @@ function qrInPdf(doc, text, x, y, groesse) {
 
 function pdfBauen(art, d) {
   var doc = new PdfDoc();
-  var F = S.firma;
+  var F = d.firma || S.firma;
+  var AGB = d.agb || S.agb || {};
   var grau = [0.42, 0.44, 0.46];
   var klein = !!F.kleinunternehmer;
   var angebot = art === 'angebot';
@@ -426,7 +476,7 @@ function pdfBauen(art, d) {
   if (su.rabatt > 0) {
     var rtxt = 'Rabatt ' + zahlDE(d.rabatt.prozent, 0) + ' %' + (d.rabatt.text ? ' (' + d.rabatt.text + ')' : '');
     doc.text(118, y, rtxt, { size: 9 });
-    doc.text(190, y, '− ' + euroZahl(su.rabatt), { size: 9, align: 'right' });
+    doc.text(190, y, '- ' + euroZahl(su.rabatt), { size: 9, align: 'right' });
     y += 5;
   }
   if (!klein) {
@@ -438,16 +488,18 @@ function pdfBauen(art, d) {
   doc.text(190, y, euroZahl(su.brutto), { size: 10.5, fett: true, align: 'right' });
   y += 12;
 
-  // --- Schlusstext
+  // --- Schlusstext (mit Seitenumbruch, sonst laeuft er unten aus der Seite)
+  var ziel = d.zahlungsziel || S.zahlungsziel || 14;
+  function platz(h) { if (y + h > 268) { doc.neueSeite(); y = 25; } }
   if (angebot) {
-    if (d.gueltigBis) { doc.text(20, y, 'Dieses Angebot ist gültig bis ' + datumDE(d.gueltigBis) + '.', { size: 9.5 }); y += 5; }
-    doc.text(20, y, 'Zahlungsziel: ' + (S.zahlungsziel || 14) + ' Tage nach Rechnungserhalt.', { size: 9.5 }); y += 5;
+    if (d.gueltigBis) { platz(5); doc.text(20, y, 'Dieses Angebot ist gültig bis ' + datumDE(d.gueltigBis) + '.', { size: 9.5 }); y += 5; }
+    platz(5); doc.text(20, y, 'Zahlungsziel: ' + ziel + ' Tage nach Rechnungserhalt.', { size: 9.5 }); y += 5;
   } else {
-    if (d.faelligAm) { doc.text(20, y, 'Zahlbar bis ' + datumDE(d.faelligAm) + ' (' + (S.zahlungsziel || 14) + ' Tage).', { size: 9.5 }); y += 5; }
-    if (F.iban) { doc.text(20, y, 'Bitte überweisen Sie den Betrag auf IBAN ' + F.iban + '.', { size: 9.5 }); y += 5; }
-    if (klein) { doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
+    if (d.faelligAm) { platz(5); doc.text(20, y, 'Zahlbar bis ' + datumDE(d.faelligAm) + ' (' + ziel + ' Tage).', { size: 9.5 }); y += 5; }
+    if (F.iban) { platz(5); doc.text(20, y, 'Bitte überweisen Sie den Betrag auf IBAN ' + F.iban + '.', { size: 9.5 }); y += 5; }
+    if (klein) { platz(5); doc.text(20, y, 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.', { size: 9.5 }); y += 5; }
   }
-  y += 6;
+  platz(11);
   doc.text(20, y, 'Mit freundlichen Grüßen', { size: 9.5 }); y += 5;
   doc.text(20, y, F.name, { size: 9.5 });
   y += 12;
@@ -468,12 +520,12 @@ function pdfBauen(art, d) {
   }
 
   // --- AGB (nur wenn angehakt und Text da)
-  if (angebot && S.agb && S.agb.an && S.agb.text) {
+  if (angebot && AGB.an && AGB.text) {
     doc.neueSeite();
     var ay = 25;
     doc.text(20, ay, 'Allgemeine Geschäftsbedingungen', { size: 13, fett: true });
     ay += 10;
-    var absaetze = String(S.agb.text).split(/\r?\n/);
+    var absaetze = String(AGB.text).split(/\r?\n/);
     for (var ia = 0; ia < absaetze.length; ia++) {
       var zz = pdfUmbruch(absaetze[ia], 170, 9, false);
       for (var iz = 0; iz < zz.length; iz++) {
@@ -511,7 +563,7 @@ function pdfTeilen(bytes, name) {
 // ============================================================ Ansichten
 function kopfSetzen(titel, unter) {
   var F = S.firma;
-  var bild = F.logo ? '<img src="' + F.logo + '" alt="Logo">' :
+  var bild = bildOk(F.logo) ? '<img src="' + E(F.logo) + '" alt="Logo">' :
     '<div style="width:34px;height:34px;border-radius:9px;background:var(--blau);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">AG</div>';
   document.getElementById('kopf').innerHTML = bild +
     '<div><h1 class="t">' + E(titel) + '</h1><div class="z">' + E(unter || '') + '</div></div>';
@@ -536,25 +588,50 @@ function warnungWennNichtEingerichtet() {
     'vorher kann die App nicht rechnen.<br><br><a class="knopf" href="#/einstellungen">Jetzt einrichten</a></div>';
 }
 
+function warnungLadefehler() {
+  if (!LADEFEHLER) return '';
+  return '<div class="warn"><b>Die gespeicherten Daten waren beschädigt.</b> Der alte Stand wurde ' +
+    'unter einem eigenen Schluessel gesichert. Es wird noch nichts ueberschrieben, bis du entscheidest.' +
+    '<br><br><button class="knopf" id="ladefehler_neu">Neu anfangen</button></div>';
+}
+
+function warnungSicherung() {
+  if (!(S.objekte.length || S.angebote.length || S.rechnungen.length)) return '';
+  var tage = null;
+  if (S.letzteSicherung) {
+    var d0 = new Date(S.letzteSicherung + 'T12:00:00');
+    if (!isNaN(d0)) tage = Math.floor((new Date() - d0) / 86400000);
+  }
+  if (tage !== null && tage < 14) return '';
+  return '<div class="warn"><b>Sicherung faellig.</b> ' +
+    (tage === null ? 'Noch keine Sicherung erstellt.' : ('Letzte Sicherung: ' + datumDE(S.letzteSicherung) + ' (' + tage + ' Tage her).')) +
+    ' <a href="#/einstellungen">Jetzt sichern →</a></div>';
+}
+
 // ---------------------------------------------------------- Start (Angebote)
 function viewStart() {
   leisteSetzen('angebote');
   kopfSetzen('Angebote', S.firma.name);
-  var h = warnungWennNichtEingerichtet();
+  var h = warnungLadefehler() + warnungSicherung() + warnungWennNichtEingerichtet();
   h += '<a class="knopf gruen" href="#/neu">＋ Neues Angebot</a>';
   if (!S.angebote.length) {
     h += '<p class="klein">Noch kein Angebot. „Neues Angebot“ anlegen: Objekt wählen, Leistungen ' +
       'ankreuzen, Preis erscheint – dann PDF.</p>';
   } else {
     h += S.angebote.map(function (a) {
-      var su = summeRechnen(a.positionen, S.firma.kleinunternehmer);
-      return '<a class="zeile" href="#/angebot/' + a.id + '">' +
+      var su = summeRechnen(a.positionen, (a.firma || S.firma).kleinunternehmer, a.rabatt && a.rabatt.prozent);
+      return '<a class="zeile" href="#/angebot/' + E(a.id) + '">' +
         '<div><div class="l">' + E(a.nummer) + '</div><div class="s">' + datumDE(a.datum) + ' · ' +
         E(a.kunde && a.kunde.name || '') + '</div></div>' +
         '<div class="r">' + euro(su.brutto) + '</div></a>';
     }).join('');
   }
   document.getElementById('app').innerHTML = h;
+  var nb = document.getElementById('ladefehler_neu');
+  if (nb) nb.onclick = function () {
+    if (!confirm('Beschaedigte Daten verwerfen und leer neu anfangen? Die Kopie bleibt in localStorage.')) return;
+    LADEFEHLER = null; speichern(); location.reload();
+  };
 }
 
 // ---------------------------------------------------------- Rechnungen
@@ -567,8 +644,8 @@ function viewRechnungen() {
       'Angebot öffnen → „Rechnung daraus machen“.</p>';
   } else {
     h += S.rechnungen.map(function (r) {
-      var su = summeRechnen(r.positionen, S.firma.kleinunternehmer);
-      return '<a class="zeile" href="#/rechnung/' + r.id + '">' +
+      var su = summeRechnen(r.positionen, (r.firma || S.firma).kleinunternehmer, r.rabatt && r.rabatt.prozent);
+      return '<a class="zeile" href="#/rechnung/' + E(r.id) + '">' +
         '<div><div class="l">' + E(r.nummer) + '</div><div class="s">' + datumDE(r.datum) + ' · ' +
         E(r.kunde && r.kunde.name || '') + '</div></div>' +
         '<div class="r">' + euro(su.brutto) + '</div></a>';
@@ -586,7 +663,7 @@ function viewObjekte() {
     h += '<p class="klein">Ein Objekt ist die Adresse, an der gereinigt wird: Fläche, Zustand, Zugang, Fotos.</p>';
   }
   h += S.objekte.map(function (o) {
-    return '<a class="zeile" href="#/objekt/' + o.id + '">' +
+    return '<a class="zeile" href="#/objekt/' + E(o.id) + '">' +
       '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
       E([o.strasse, o.plz + ' ' + o.ort].filter(Boolean).join(', ')) + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div>' +
       '<div class="r">›</div></a>';
@@ -627,7 +704,7 @@ function viewObjektForm(id) {
 
   h += '<button class="knopf" id="speichern">Speichern</button>';
   if (!neu) {
-    h += '<a class="knopf hell" href="#/leistungen/' + o.id + '">Angebot daraus machen →</a>';
+    h += '<a class="knopf hell" href="#/leistungen/' + E(o.id) + '">Angebot daraus machen →</a>';
     h += '<button class="knopf rot" id="weg">Objekt löschen</button>';
   }
   document.getElementById('app').innerHTML = h;
@@ -641,7 +718,7 @@ function viewObjektForm(id) {
       .then(function (fs) {
         fs = fs.filter(Boolean);
         box.innerHTML = fs.map(function (f) {
-          return '<div class="f"><img src="' + f.url + '" alt=""><button class="x" data-f="' + f.id + '">×</button></div>';
+          return '<div class="f"><img src="' + E(bildOk(f.url) ? f.url : '') + '" alt=""><button class="x" data-f="' + E(f.id) + '">×</button></div>';
         }).join('');
         box.querySelectorAll('.x').forEach(function (b) {
           b.onclick = function () {
@@ -705,7 +782,7 @@ function viewNeu() {
     h += '<p class="klein">Noch kein Objekt. Erst das Objekt anlegen (Fläche, Zustand, Zugang, Fotos) – dann die Leistungen.</p>';
   } else {
     h += S.objekte.map(function (o) {
-      return '<a class="zeile" href="#/leistungen/' + o.id + '">' +
+      return '<a class="zeile" href="#/leistungen/' + E(o.id) + '">' +
         '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
         E(o.strasse || '') + ' · ' + zahlDE(o.flaeche, 0) + ' m²</div></div><div class="r">›</div></a>';
     }).join('');
@@ -812,10 +889,13 @@ function viewLeistungen(objektId) {
       objektId: o.id,
       kunde: { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort },
       positionen: positionen,
-      rabatt: { prozent: 0, text: '' }
+      rabatt: { prozent: 0, text: '' },
+      firma: JSON.parse(JSON.stringify(S.firma)),
+      zahlungsziel: S.zahlungsziel,
+      agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
     };
     S.angebote.unshift(a);
-    speichern();
+    if (!speichern()) { S.angebote.shift(); return; }
     L = null;
     location.hash = '#/angebot/' + a.id;
   };
@@ -841,12 +921,13 @@ function margeHtml(pos, rabattProzent) {
     '<div class="z"><span>Gewinn</span><b>' + euro(m.bleibt) + ' ' + pz(m.prozent) + '</b></div></div>';
 }
 
-function summenHtml(pos, rabatt) {
+function summenHtml(pos, rabatt, klein) {
   var rp = Number(rabatt && rabatt.prozent) || 0;
-  var su = summeRechnen(pos, S.firma.kleinunternehmer, rp);
+  var k = klein === undefined ? !!S.firma.kleinunternehmer : !!klein;
+  var su = summeRechnen(pos, k, rp);
   var h = '<div class="karte"><div class="summe"><span>Zwischensumme netto</span><span>' + euro(su.netto) + '</span></div>';
   if (rp > 0) h += '<div class="summe"><span>Rabatt ' + zahlDE(rp, 0) + ' %' + (rabatt && rabatt.text ? ' · ' + E(rabatt.text) : '') + '</span><span>− ' + euro(su.rabatt) + '</span></div>';
-  if (!S.firma.kleinunternehmer) h += '<div class="summe"><span>Umsatzsteuer 19 %</span><span>' + euro(su.mwst) + '</span></div>';
+  if (!k) h += '<div class="summe"><span>Umsatzsteuer 19 %</span><span>' + euro(su.mwst) + '</span></div>';
   h += '<div class="summe gross"><span>Gesamtbetrag</span><span>' + euro(su.brutto) + '</span></div></div>';
   return h;
 }
@@ -907,7 +988,7 @@ function viewAngebot(id) {
   var h = '<div class="karte eng"><b>' + E(a.nummer) + '</b> · ' + datumDE(a.datum) +
     '<br><span class="klein">' + E(a.kunde && a.kunde.name || '') + ' · gültig bis ' + datumDE(a.gueltigBis) + '</span></div>';
   h += positionsHtml(a.positionen);
-  h += summenHtml(a.positionen, a.rabatt);
+  h += summenHtml(a.positionen, a.rabatt, (a.firma || S.firma).kleinunternehmer);
   h += margeHtml(a.positionen, a.rabatt && a.rabatt.prozent);
   h += rabattHtml(a);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
@@ -929,16 +1010,21 @@ function viewAngebot(id) {
     setTimeout(function () { URL.revokeObjectURL(u.href); u.remove(); }, 1500);
   };
   document.getElementById('rechnung').onclick = function () {
+    var schon = S.rechnungen.filter(function (x) { return x.angebotId === a.id && !x.storniert; })[0];
+    if (schon) { alert('Zu diesem Angebot gibt es schon eine Rechnung (' + schon.nummer + ').'); return; }
     if (!confirm('Rechnung aus Angebot ' + a.nummer + ' machen?')) return;
     var r = {
       id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
       leistungsdatum: a.datum,
       faelligAm: plusTage(isoHeute(), S.zahlungsziel || 14),
       angebotId: a.id, kunde: a.kunde, positionen: a.positionen,
-      rabatt: a.rabatt ? { prozent: a.rabatt.prozent || 0, text: a.rabatt.text || '' } : { prozent: 0, text: '' }
+      rabatt: a.rabatt ? { prozent: a.rabatt.prozent || 0, text: a.rabatt.text || '' } : { prozent: 0, text: '' },
+      firma: JSON.parse(JSON.stringify(a.firma || S.firma)),
+      zahlungsziel: S.zahlungsziel,
+      agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
     };
     S.rechnungen.unshift(r);
-    speichern();
+    if (!speichern()) { S.rechnungen.shift(); return; }
     location.hash = '#/rechnung/' + r.id;
   };
   document.getElementById('weg').onclick = function () {
@@ -964,14 +1050,16 @@ function viewRechnung(id) {
   if (!r) { location.hash = '#/rechnungen'; return; }
   kopfSetzen('Rechnung ' + r.nummer, r.kunde && r.kunde.name || '');
 
-  var h = pflichtWarnung() + '<div class="karte eng"><b>' + E(r.nummer) + '</b> · ' + datumDE(r.datum) +
+  var h = pflichtWarnung();
+  if (r.storniert) h += '<div class="warn"><b>Storniert</b> am ' + datumDE(r.storniert) + '. Die Rechnung bleibt zur Aufbewahrung stehen.</div>';
+  h += '<div class="karte eng"><b>' + E(r.nummer) + '</b> · ' + datumDE(r.datum) +
     '<br><span class="klein">' + E(r.kunde && r.kunde.name || '') + ' · zahlbar bis ' + datumDE(r.faelligAm) + '</span></div>';
   h += positionsHtml(r.positionen);
-  h += summenHtml(r.positionen, r.rabatt);
+  h += summenHtml(r.positionen, r.rabatt, (r.firma || S.firma).kleinunternehmer);
   h += margeHtml(r.positionen, r.rabatt && r.rabatt.prozent);
   h += '<button class="knopf gruen" id="pdf">📤 PDF teilen (WhatsApp, E-Mail …)</button>';
   h += '<button class="knopf hell" id="pdf2">PDF speichern</button>';
-  h += '<button class="knopf rot" id="weg">Rechnung löschen</button>';
+  if (!r.storniert) h += '<button class="knopf rot" id="storno">Rechnung stornieren</button>';
   document.getElementById('app').innerHTML = h;
 
   document.getElementById('pdf').onclick = function () {
@@ -985,11 +1073,12 @@ function viewRechnung(id) {
     document.body.appendChild(u); u.click();
     setTimeout(function () { URL.revokeObjectURL(u.href); u.remove(); }, 1500);
   };
-  document.getElementById('weg').onclick = function () {
-    if (!confirm('Rechnung ' + r.nummer + ' löschen?')) return;
-    S.rechnungen = S.rechnungen.filter(function (x) { return x.id !== r.id; });
+  var sb = document.getElementById('storno');
+  if (sb) sb.onclick = function () {
+    if (!confirm('Rechnung ' + r.nummer + ' stornieren? Sie bleibt erhalten und wird als storniert markiert.')) return;
+    r.storniert = isoHeute();
     speichern();
-    location.hash = '#/rechnungen';
+    viewRechnung(r.id);
   };
 }
 
@@ -1030,7 +1119,7 @@ function viewEinstellungen() {
 
   h += '<div class="karte"><h3>Zustand (Faktor)</h3><div class="reihe">' +
     Object.keys(S.zustand).map(function (z) {
-      return '<div class="feld"><label>' + z + '</label><input class="e_zust" data-z="' + z + '" type="number" inputmode="decimal" step="0.05" value="' + E(S.zustand[z]) + '"></div>';
+      return '<div class="feld"><label>' + E(z) + '</label><input class="e_zust" data-z="' + E(z) + '" type="number" inputmode="decimal" step="0.05" value="' + E(S.zustand[z]) + '"></div>';
     }).join('') + '</div></div>';
 
   h += '<div class="karte"><h3>Angebot & Rechnung</h3><div class="reihe">' +
@@ -1169,6 +1258,7 @@ window.__ag = {
 
 window.addEventListener('hashchange', route);
 window.addEventListener('load', function () {
+  if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
   route();
   if ('serviceWorker' in navigator) {
     // Update: neuer Service Worker uebernimmt -> Seite laedt sich selbst neu

@@ -54,6 +54,9 @@
       else if (c === 0x2014) out += '\\227';   // —
       else if (c === 0x2026) out += '\\205';   // …
       else if (c === 0x2019) out += '\\222';   // ’
+      else if (c === 0x2018) out += '\\221';   // ‘
+      else if (c === 0x2022) out += '\\225';   // •
+      else if (c === 0x2212) out += '\\226';   // Minuszeichen
       else if (c < 32) out += ' ';
       else if (c < 127) {
         if (ch === '(' || ch === ')' || ch === '\\') out += '\\' + ch;
