@@ -1,0 +1,66 @@
+{
+  "format": "startklar-zweig",
+  "formatVersion": 1,
+  "id": "garten",
+  "name": "Garten und Landschaft",
+  "version": "1.0.0",
+  "beispielwerte": true,
+  "rechtsstand": "ungeprueft",
+  "begriffe": { "objekt": "Grundstück", "kunde": "Kunde" },
+  "module": ["serienrechnung", "abschlag"],
+  "einheiten": [
+    { "id": "m2", "label": "m²" },
+    { "id": "h", "label": "Std." },
+    { "id": "stk", "label": "Stück" },
+    { "id": "pausch", "label": "pauschal" },
+    { "id": "lfm", "label": "lfm" },
+    { "id": "m3", "label": "m³" }
+  ],
+  "zuschlaege": [
+    { "id": "anfahrt", "label": "Anfahrt", "art": "betrag", "wert": 20, "basis": "auftrag", "wenn": "manuell" },
+    { "id": "entsorgung", "label": "Entsorgung", "art": "betrag", "wert": 35, "basis": "auftrag", "wenn": "manuell" },
+    { "id": "wochenende", "label": "Wochenendzuschlag", "art": "prozent", "wert": 25, "basis": "auftrag", "wenn": "manuell" },
+    { "id": "notdienst", "label": "Notdienst", "art": "prozent", "wert": 50, "basis": "auftrag", "wenn": "manuell" },
+    { "id": "saison", "label": "Saisonzuschlag", "art": "prozent", "wert": 10, "basis": "auftrag", "wenn": "manuell" }
+  ],
+  "objektfelder": [
+    { "id": "grundstueck", "label": "Grundstücksgröße", "typ": "zahl", "einheit": "m2" },
+    { "id": "zufahrt", "label": "Zufahrt / Zugang", "typ": "text" },
+    { "id": "torcode", "label": "Tor-Code", "typ": "text", "imPdf": false },
+    { "id": "hund", "label": "Hund auf dem Grundstück", "typ": "auswahl", "optionen": ["nein", "ja"] },
+    { "id": "gartenzustand", "label": "Gartenzustand", "typ": "auswahl", "optionen": ["gepflegt", "normal", "verwildert"] }
+  ],
+  "katalog": [
+    { "id": "rasenmaehen", "kategorie": "Rasen", "name": "Rasen mähen", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.25, "intervall": "woechentlich" },
+    { "id": "rasen_vertikutieren", "kategorie": "Rasen", "name": "Rasen vertikutieren", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.40 },
+    { "id": "rasen_duengen", "kategorie": "Rasen", "name": "Rasen düngen", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.15 },
+    { "id": "rasen_saeen", "kategorie": "Rasen", "name": "Rasen nachsäen", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.80 },
+    { "id": "heckenschnitt", "kategorie": "Gehölz", "name": "Hecke schneiden", "einheit": "lfm", "kalkulation": "festpreis", "preis": 8 },
+    { "id": "heckenschnitt_hoch", "kategorie": "Gehölz", "name": "Hohe Hecke schneiden", "einheit": "lfm", "kalkulation": "festpreis", "preis": 14 },
+    { "id": "baumfaellung", "kategorie": "Gehölz", "name": "Baum fällen", "einheit": "stk", "kalkulation": "festpreis", "preis": 150 },
+    { "id": "baum_beschneiden", "kategorie": "Gehölz", "name": "Baum beschneiden", "einheit": "stk", "kalkulation": "festpreis", "preis": 120 },
+    { "id": "strauch_roden", "kategorie": "Gehölz", "name": "Strauch roden", "einheit": "stk", "kalkulation": "festpreis", "preis": 40 },
+    { "id": "beetpflege", "kategorie": "Beete", "name": "Beetpflege", "einheit": "h", "kalkulation": "stunden" },
+    { "id": "unkraut_jaeten", "kategorie": "Beete", "name": "Unkraut jäten", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.50 },
+    { "id": "mulchen", "kategorie": "Beete", "name": "Mulchen", "einheit": "m2", "kalkulation": "festpreis", "preis": 1.20 },
+    { "id": "erde_liefern", "kategorie": "Beete", "name": "Erde liefern", "einheit": "m3", "kalkulation": "festpreis", "preis": 45 },
+    { "id": "pflaster_reinigen", "kategorie": "Wege", "name": "Pflaster reinigen", "einheit": "m2", "kalkulation": "festpreis", "preis": 0.60 },
+    { "id": "pflaster_fugen", "kategorie": "Wege", "name": "Pflaster Fugen sanden", "einheit": "lfm", "kalkulation": "festpreis", "preis": 6 },
+    { "id": "zaun_streichen", "kategorie": "Wege", "name": "Zaun streichen", "einheit": "lfm", "kalkulation": "festpreis", "preis": 5 },
+    { "id": "rasenkanten", "kategorie": "Wege", "name": "Rasenkanten stechen", "einheit": "lfm", "kalkulation": "festpreis", "preis": 3 },
+    { "id": "bewaesserung_pruefen", "kategorie": "Technik", "name": "Bewässerung prüfen", "einheit": "pausch", "kalkulation": "festpreis", "preis": 90 },
+    { "id": "winterdienst", "kategorie": "Winterdienst", "name": "Winterdienst (Pauschale)", "einheit": "pausch", "kalkulation": "festpreis", "preis": 120, "intervall": "monatlich" },
+    { "id": "winterdienst_einsatz", "kategorie": "Winterdienst", "name": "Winterdienst Einsatz", "einheit": "stk", "kalkulation": "festpreis", "preis": 35 },
+    { "id": "gruenschnitt_entsorgung", "kategorie": "Entsorgung", "name": "Grünschnitt entsorgen", "einheit": "m3", "kalkulation": "festpreis", "preis": 25 },
+    { "id": "gartenabfall", "kategorie": "Entsorgung", "name": "Gartenabfall (Pauschale)", "einheit": "pausch", "kalkulation": "festpreis", "preis": 40 },
+    { "id": "stunde", "kategorie": "Regie", "name": "Arbeitsstunde", "einheit": "h", "kalkulation": "stunden" },
+    { "id": "material", "kategorie": "Material", "name": "Material", "einheit": "pausch", "kalkulation": "material", "aufschlagProzent": 15 }
+  ],
+  "textbausteine": [
+    { "id": "angebot_einl", "typ": "angebot", "text": "Gerne bieten wir Ihnen folgende Gartenarbeiten an:" },
+    { "id": "rechnung_zahl", "typ": "rechnung", "text": "Bitte überweisen Sie den Betrag innerhalb von {zahlungsziel} Tagen." },
+    { "id": "gewaehrleistung", "typ": "angebot", "text": "Auf Pflanzen und Naturprodukte gilt keine Gewährleistung." },
+    { "id": "agb_garten", "typ": "agb", "text": "" }
+  ],
+  "standards": { "zahlungsziel": 14, "gueltigkeitTage": 30 }
+}

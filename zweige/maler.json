@@ -1,0 +1,43 @@
+{
+  "format": "startklar-zweig",
+  "formatVersion": 1,
+  "id": "maler",
+  "name": "Maler und Lackierer",
+  "version": "1.0.0",
+  "beispielwerte": true,
+  "rechtsstand": "ungeprueft",
+  "begriffe": { "objekt": "Baustelle", "kunde": "Kunde" },
+  "module": ["abschlag"],
+  "einheiten": [
+    { "id": "m2", "label": "m²" },
+    { "id": "h", "label": "Std." },
+    { "id": "stk", "label": "Stück" },
+    { "id": "pausch", "label": "pauschal" },
+    { "id": "lfm", "label": "lfm" }
+  ],
+  "zuschlaege": [
+    { "id": "anfahrt", "label": "Anfahrtspauschale", "art": "betrag", "wert": 25, "basis": "auftrag", "wenn": "manuell" },
+    { "id": "wochenende", "label": "Wochenendzuschlag", "art": "prozent", "wert": 25, "basis": "lohn", "wenn": "manuell" }
+  ],
+  "objektfelder": [
+    { "id": "geschoss", "label": "Geschoss", "typ": "text" },
+    { "id": "wandflaeche", "label": "Wandfläche", "typ": "zahl", "einheit": "m2" },
+    { "id": "untergrund", "label": "Untergrund", "typ": "auswahl", "optionen": ["Putz", "Raufaser", "Beton", "Holz"] },
+    { "id": "zugang", "label": "Zugang", "typ": "text", "imPdf": false }
+  ],
+  "katalog": [
+    { "id": "wand_streichen", "kategorie": "Innenanstrich", "name": "Wände streichen", "einheit": "m2", "kalkulation": "festpreis", "preis": 6.5 },
+    { "id": "decke_streichen", "kategorie": "Innenanstrich", "name": "Decke streichen", "einheit": "m2", "kalkulation": "festpreis", "preis": 7.5 },
+    { "id": "tapezieren", "kategorie": "Tapezierarbeiten", "name": "Tapezieren", "einheit": "m2", "kalkulation": "festpreis", "preis": 9 },
+    { "id": "tuer_lackieren", "kategorie": "Lackierarbeiten", "name": "Tür lackieren", "einheit": "stk", "kalkulation": "festpreis", "preis": 85 },
+    { "id": "stunde", "kategorie": "Regie", "name": "Arbeitsstunde", "einheit": "h", "kalkulation": "stunden" },
+    { "id": "material", "kategorie": "Material", "name": "Material", "einheit": "pausch", "kalkulation": "material", "aufschlagProzent": 15 }
+  ],
+  "textbausteine": [
+    { "id": "angebot_einl", "typ": "angebot", "text": "Für die Malerarbeiten bieten wir Ihnen an:" },
+    { "id": "gewaehrleistung", "typ": "angebot", "text": "Gewährleistung nach BGB." },
+    { "id": "abschlag", "typ": "rechnung", "text": "Abschlagsrechnung gemäß Baufortschritt." },
+    { "id": "agb_maler", "typ": "agb", "text": "" }
+  ],
+  "standards": { "zahlungsziel": 14, "gueltigkeitTage": 30 }
+}

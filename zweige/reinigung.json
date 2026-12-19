@@ -1,0 +1,162 @@
+{
+  "format": "startklar-zweig",
+  "formatVersion": 1,
+  "id": "reinigung",
+  "name": "Gebäudereinigung",
+  "version": "1.0.0",
+  "beispielwerte": true,
+  "rechtsstand": "ungeprueft",
+  "begriffe": {
+    "objekt": "Objekt",
+    "kunde": "Auftraggeber"
+  },
+  "module": [
+    "serienrechnung",
+    "leistungswert"
+  ],
+  "einheiten": [
+    {
+      "id": "m2",
+      "label": "m²"
+    },
+    {
+      "id": "h",
+      "label": "Std."
+    },
+    {
+      "id": "monat",
+      "label": "Monat"
+    },
+    {
+      "id": "pausch",
+      "label": "pauschal"
+    },
+    {
+      "id": "km",
+      "label": "km"
+    }
+  ],
+  "zuschlaege": [
+    {
+      "id": "nacht",
+      "label": "Nachtzuschlag",
+      "art": "prozent",
+      "wert": 25,
+      "basis": "lohn",
+      "wenn": "manuell"
+    },
+    {
+      "id": "wochenende",
+      "label": "Wochenendzuschlag",
+      "art": "prozent",
+      "wert": 25,
+      "basis": "lohn",
+      "wenn": "manuell"
+    },
+    {
+      "id": "feiertag",
+      "label": "Feiertagszuschlag",
+      "art": "prozent",
+      "wert": 100,
+      "basis": "lohn",
+      "wenn": "manuell"
+    },
+    {
+      "id": "anfahrt",
+      "label": "Anfahrt",
+      "art": "betrag_pro_einheit",
+      "wert": 0.5,
+      "einheit": "km",
+      "basis": "auftrag",
+      "wenn": "manuell"
+    }
+  ],
+  "objektfelder": [
+    {
+      "id": "flaeche",
+      "label": "Fläche",
+      "typ": "zahl",
+      "einheit": "m2",
+      "pflicht": true
+    },
+    {
+      "id": "zustand",
+      "label": "Zustand",
+      "typ": "auswahl",
+      "optionen": [
+        "leicht",
+        "normal",
+        "stark"
+      ]
+    },
+    {
+      "id": "zugang",
+      "label": "Zugang / Schlüssel",
+      "typ": "text",
+      "imPdf": false
+    }
+  ],
+  "katalog": [
+    {
+      "id": "unterhalt",
+      "kategorie": "Unterhaltsreinigung",
+      "name": "Unterhaltsreinigung",
+      "einheit": "m2",
+      "kalkulation": "leistungswert",
+      "leistungswert": 200,
+      "intervall": "woechentlich"
+    },
+    {
+      "id": "grund",
+      "kategorie": "Grundreinigung",
+      "name": "Grundreinigung",
+      "einheit": "m2",
+      "kalkulation": "leistungswert",
+      "leistungswert": 60
+    },
+    {
+      "id": "glas",
+      "kategorie": "Glasreinigung",
+      "name": "Glasreinigung",
+      "einheit": "m2",
+      "kalkulation": "leistungswert",
+      "leistungswert": 100
+    },
+    {
+      "id": "treppe",
+      "kategorie": "Treppenhausreinigung",
+      "name": "Treppenhausreinigung",
+      "einheit": "m2",
+      "kalkulation": "leistungswert",
+      "leistungswert": 150
+    },
+    {
+      "id": "std",
+      "kategorie": "Sonstiges",
+      "name": "Leistung nach Aufwand",
+      "einheit": "h",
+      "kalkulation": "stunden"
+    }
+  ],
+  "textbausteine": [
+    {
+      "id": "angebot_einl",
+      "typ": "angebot",
+      "text": "Gerne unterbreiten wir Ihnen folgendes Angebot für die Reinigung Ihres Objekts."
+    },
+    {
+      "id": "rechnung_zahl",
+      "typ": "rechnung",
+      "text": "Bitte überweisen Sie den Betrag innerhalb von {zahlungsziel} Tagen."
+    },
+    {
+      "id": "agb_reinigung",
+      "typ": "agb",
+      "text": ""
+    }
+  ],
+  "standards": {
+    "zahlungsziel": 14,
+    "gueltigkeitTage": 30
+  }
+}
