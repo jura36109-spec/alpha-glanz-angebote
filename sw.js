@@ -1,7 +1,7 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v13';
+var CACHE = 'ag-angebote-v37';
 var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest'];
-var BILDER = ['./icons/icon-192.png', './icons/icon-512.png'];
+var BILDER = ['./icons/icon-192.png', './icons/icon-512.png', './zweige/reinigung.json', './zweige/maler.json', './zweige/garten.json'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
