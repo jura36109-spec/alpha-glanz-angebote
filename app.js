@@ -1552,10 +1552,32 @@ function viewStart() {
 }
 
 // ---------------------------------------------------------- Rechnungen
+function viewRechnungNeu() {
+  leisteSetzen('rechnungen');
+  kopfSetzen('Neue Rechnung', 'Ohne Angebot · für welches Objekt?');
+  var h = '';
+  if (!S.eingerichtet) h += warnungWennNichtEingerichtet();
+  h += '<p class="klein">Die Rechnung entsteht direkt – ohne Angebot. Kunde und Leistungen kommen aus dem Objekt.</p>';
+  h += '<a class="knopf" href="#/objekt/neu">＋ Neues Objekt anlegen</a>';
+  if (!S.objekte.length) {
+    h += '<p class="klein">Noch kein Objekt. Erst das Objekt anlegen (Kunde, Fläche, Zustand) – dann die Leistungen.</p>';
+  } else {
+    h += S.objekte.map(function (o) {
+      return '<a class="zeile" href="#/leistungen/' + E(o.id) + '/rechnung">' +
+        '<div><div class="l">' + E(o.name || 'Ohne Namen') + '</div><div class="s">' +
+        E(o.strasse || '') + (objektGroesseText(o) ? ' · ' + objektGroesseText(o) : '') +
+        '</div></div><div class="r">›</div></a>';
+    }).join('');
+  }
+  h += '<p class="klein" style="margin-top:12px"><a href="#/rechnungen">← Zurück zu den Rechnungen</a></p>';
+  document.getElementById('app').innerHTML = h;
+}
+
 function viewRechnungen() {
   leisteSetzen('rechnungen');
   kopfSetzen('Rechnungen', S.firma.name);
-  var h = '<a class="knopf hell" href="#/serien">🔁 Serienrechnungen (' + S.serien.length + ')</a>' +
+  var h = '<a class="knopf" href="#/rechnung-neu">＋ Neue Rechnung (ohne Angebot)</a>' +
+    '<a class="knopf hell" href="#/serien">🔁 Serienrechnungen (' + S.serien.length + ')</a>' +
     '<a class="knopf hell" href="#/earchiv">📄 E-Rechnungs-Archiv (' + S.eArchiv.length + ')</a>' +
     '<a class="knopf hell" href="#/steuer">📊 Steuerberater-Paket</a>' +
     '<a class="knopf hell" href="#/vertraege">📄 Wartungsverträge (' + S.vertraege.length + ')</a>';
@@ -1568,8 +1590,7 @@ function viewRechnungen() {
       '<div class="r">' + euro(Math.round(ssum * 100) / 100) + '</div></a>';
   }
   if (!S.rechnungen.length) {
-    h += '<p class="klein">Noch keine Rechnung. Eine Rechnung entsteht aus einem Angebot: ' +
-      'Angebot öffnen → „Rechnung daraus machen“.</p>';
+    h += '<p class="klein">Noch keine Rechnung. Oben „＋ Neue Rechnung“ antippen – oder ein Angebot öffnen und „Rechnung daraus machen“.</p>';
   } else {
     h += S.rechnungen.map(function (r) {
       var su = summeRechnen(r.positionen, (r.firma || S.firma).kleinunternehmer || r.reverse13b, r.rabatt && r.rabatt.prozent);
@@ -1991,11 +2012,11 @@ function katalogPosition(k, o, p) {
   }
   return null;
 }
-function viewLeistungen(objektId) {
-  leisteSetzen('angebote');
+function viewLeistungen(objektId, alsRechnung) {
+  leisteSetzen(alsRechnung ? 'rechnungen' : 'angebote');
   var o = findeObjekt(objektId);
   if (!o) { location.hash = '#/objekte'; return; }
-  kopfSetzen('Leistungen', o.name || '');
+  kopfSetzen(alsRechnung ? 'Neue Rechnung' : 'Leistungen', o.name || '');
 
   if (!S.katalog || !S.katalog.length) {
     document.getElementById('app').innerHTML = '<div class="karte"><b>Noch keine Leistungen.</b> ' +
@@ -2005,7 +2026,7 @@ function viewLeistungen(objektId) {
   }
 
   var flaecheObj = (o.felder && o.felder.flaeche) || o.flaeche || '';
-  if (!L || L.objektId !== objektId) L = { objektId: objektId, posten: {}, zus: {} };
+  if (!L || L.objektId !== objektId || !!L.rechnung !== !!alsRechnung) L = { objektId: objektId, rechnung: !!alsRechnung, posten: {}, zus: {} };
   S.katalog.forEach(function (k) {
     if (!L.posten[k.id]) L.posten[k.id] = { an: false, menge: (k.kalkulation === 'leistungswert' ? flaecheObj : ''), freq: 'e1' };
   });
@@ -2059,7 +2080,7 @@ function viewLeistungen(objektId) {
 
   h += '<div class="karte"><div class="summe gross"><span>Summe netto</span><span id="netto">–</span></div>' +
     '<p class="klein" id="margezeile" style="margin-top:6px"></p></div>';
-  h += '<button class="knopf gruen" id="weiter">Weiter → Angebot</button>';
+  h += '<button class="knopf gruen" id="weiter">' + (alsRechnung ? 'Weiter → Rechnung' : 'Weiter → Angebot') + '</button>';
   h += '<button class="knopf hell" id="freipos">＋ Freie Position</button>';
   h += '<button class="knopf hell" id="textpos">＋ Textzeile</button>';
   h += '<div id="freiposbox"></div>';
@@ -2177,12 +2198,34 @@ function viewLeistungen(objektId) {
     if (!kd && !o.kunde && !confirm('Kein Auftraggeber (Kunde) am Objekt eingetragen – es wird der Objektname verwendet. Trotzdem weiter?')) return;
     positionen.forEach(function (p) { p.id = uid(); });
     var zVorher = JSON.stringify(S.zaehler);
+    var kdDaten = kd ? { name: kd.name, strasse: kd.strasse, plz: kd.plz, ort: kd.ort, typ: kd.typ, ustid: kd.ustid || '', leitweg: kd.leitweg || '' }
+                     : { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort, typ: 'gewerblich', ustid: '', leitweg: '' };
+    if (alsRechnung) {
+      var r = {
+        id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(), leistungsdatum: isoHeute(),
+        faelligAm: plusTage(isoHeute(), S.zahlungsziel || 14),
+        angebotId: '', objektId: o.id, art: 'normal',
+        kunde: kdDaten,
+        positionen: positionen,
+        rabatt: { prozent: 0, text: '' },
+        kalk: { lohn: Number(S.satz.lohn) || 0, neben: Number(S.satz.neben) || 0 },
+        firma: JSON.parse(JSON.stringify(S.firma)),
+        zahlungsziel: S.zahlungsziel,
+        par35a: !!(kd && kd.typ === 'privat'),
+        reverse13b: false,
+        agb: { an: !!(S.agb && S.agb.an), text: (S.agb && S.agb.text) || '' }
+      };
+      S.rechnungen.unshift(r);
+      if (!speichern()) { S.rechnungen.shift(); S.zaehler = JSON.parse(zVorher); return; }
+      L = null;
+      location.hash = '#/rechnung/' + r.id;
+      return;
+    }
     var a = {
       id: uid(), nummer: neueNummer('angebot'), datum: isoHeute(),
       gueltigBis: plusTage(isoHeute(), S.gueltig || 30),
       objektId: o.id,
-      kunde: kd ? { name: kd.name, strasse: kd.strasse, plz: kd.plz, ort: kd.ort, typ: kd.typ, ustid: kd.ustid || '', leitweg: kd.leitweg || '' }
-                : { name: o.kunde || o.name, strasse: o.strasse, plz: o.plz, ort: o.ort, typ: 'gewerblich', ustid: '', leitweg: '' },
+      kunde: kdDaten,
       positionen: positionen,
       rabatt: { prozent: 0, text: '' },
       kalk: { lohn: Number(S.satz.lohn) || 0, neben: Number(S.satz.neben) || 0 },
@@ -4809,7 +4852,8 @@ function route() {
   if (t[0] === 'objekte') return viewObjekte();
   if (t[0] === 'objekt') return viewObjektForm(t[1] === 'neu' ? null : t[1]);
   if (t[0] === 'neu') return viewNeu();
-  if (t[0] === 'leistungen') return viewLeistungen(t[1]);
+  if (t[0] === 'leistungen') return viewLeistungen(t[1], t[2] === 'rechnung');
+  if (t[0] === 'rechnung-neu') return viewRechnungNeu();
   if (t[0] === 'angebot') return viewAngebot(t[1]);
   if (t[0] === 'rechnung') return viewRechnung(t[1]);
   if (t[0] === 'agb') return viewAgb();
