@@ -1998,9 +1998,9 @@ function viewLeistungen(objektId) {
   kopfSetzen('Leistungen', o.name || '');
 
   if (!S.katalog || !S.katalog.length) {
-    document.getElementById('app').innerHTML = '<div class="karte"><b>Kein Katalog.</b> ' +
-      'Zuerst den Zweig einrichten (Einstellungen → Einrichtungs-Assistent).</div>' +
-      '<a class="knopf" href="#/assistent">Einrichtungs-Assistent</a>';
+    document.getElementById('app').innerHTML = '<div class="karte"><b>Noch keine Leistungen.</b> ' +
+      'Zuerst die Einrichtung starten.</div>' +
+      '<a class="knopf" href="#/assistent">Einrichtung starten</a>';
     return;
   }
 
@@ -2779,6 +2779,27 @@ function kopienHtml() {
     }).join('');
 }
 
+// ============================================================ Intern (nur fuer uns)
+// Die Karte "Zweig · Vorlagen-Set" sehen Kunden NICHT.
+// Sichtbar nur, wenn ag-intern = 1: 5x schnell auf den Kopf (Logo/AG) tippen.
+var INTERN_KEY = 'ag-intern';
+function istIntern() { try { return localStorage.getItem(INTERN_KEY) === '1'; } catch (e) { return false; } }
+function internSetzen(an) { try { localStorage.setItem(INTERN_KEY, an ? '1' : '0'); } catch (e) {} }
+var _kopfTipp = { n: 0, t: 0 };
+document.addEventListener('click', function (e) {
+  var el = e.target;
+  if (!el || !el.closest || !el.closest('#kopf')) return;
+  var jetzt = Date.now();
+  if (jetzt - _kopfTipp.t > 2500) _kopfTipp.n = 0;
+  _kopfTipp.t = jetzt; _kopfTipp.n++;
+  if (_kopfTipp.n < 5) return;
+  _kopfTipp.n = 0;
+  if (schmutzig) { alert('Erst speichern, dann umschalten.'); return; }
+  internSetzen(!istIntern());
+  route();
+  alert(istIntern() ? 'Intern an: Vorlagen-Set ist sichtbar.' : 'Intern aus: Vorlagen-Set ist versteckt.');
+}, true);
+
 function viewEinstellungen() {
   leisteSetzen('einstellungen');
   kopfSetzen('Einstellungen', 'Firma, Zahlen, Faktoren');
@@ -2829,7 +2850,7 @@ function viewEinstellungen() {
     '<div class="feld"><label>Rabatt-Vorschläge (%)</label><input id="e_rabatt" value="' + E(S.rabattVorschlaege) + '" placeholder="5, 10, 15"></div>' +
     '</div>';
 
-  h += '<div class="karte"><h3>Zweig · Vorlagen-Set</h3>' +
+  if (istIntern()) h += '<div class="karte"><h3>Zweig · Vorlagen-Set <span class="klein">(intern)</span></h3>' +
     '<p class="klein">' + (S.set ? ('<b>' + E(S.set.name) + '</b> v' + E(S.set.version) + ' · ' + S.katalog.length + ' Leistungen, ' + S.einheiten.length + ' Einheiten, ' + S.zuschlaege.length + ' Zuschläge') : 'Noch kein Set geladen. Der Assistent richtet den Zweig ein.') + '</p>' +
     '<a class="knopf hell" href="#/assistent">Einrichtungs-Assistent</a>' +
     '<label class="knopf hell" for="e_zweig">Zweig-Datei einlesen</label>' +
