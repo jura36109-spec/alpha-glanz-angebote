@@ -1,11 +1,17 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v41';
+var CACHE = 'ag-angebote-v42';
 var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest'];
 var BILDER = ['./icons/icon-192.png', './icons/icon-512.png', './zweige/reinigung.json', './zweige/maler.json', './zweige/garten.json'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
-    return c.addAll(DATEIEN).then(function () {
+    // cache: 'reload' -> nicht die alte HTTP-Kopie (max-age 600) erwischen
+    return Promise.all(DATEIEN.map(function (u) {
+      return fetch(new Request(u, { cache: 'reload' })).then(function (r) {
+        if (!r || !r.ok) throw new Error('SW: ' + u);
+        return c.put(u, r);
+      });
+    })).then(function () {
       return Promise.all(BILDER.map(function (u) { return c.add(u).catch(function () {}); }));
     });
   }).then(function () { return self.skipWaiting(); }));
