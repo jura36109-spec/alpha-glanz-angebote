@@ -2020,8 +2020,8 @@ function viewLeistungen(objektId, alsRechnung) {
 
   if (!S.katalog || !S.katalog.length) {
     document.getElementById('app').innerHTML = '<div class="karte"><b>Noch keine Leistungen.</b> ' +
-      'Zuerst die Einrichtung starten.</div>' +
-      '<a class="knopf" href="#/assistent">Einrichtung starten</a>';
+      'Für dieses Objekt ist noch nichts hinterlegt. Bitte kurz melden – dann wird es eingerichtet.</div>' +
+      (istIntern() ? '<a class="knopf hell" href="#/assistent">Einrichtung starten (intern)</a>' : '');
     return;
   }
 
@@ -4858,7 +4858,7 @@ function route() {
   if (t[0] === 'rechnung') return viewRechnung(t[1]);
   if (t[0] === 'agb') return viewAgb();
   if (t[0] === 'einstellungen') return viewEinstellungen();
-  if (t[0] === 'assistent') return viewAssistent();
+  if (t[0] === 'assistent') { if (istIntern()) return viewAssistent(); location.hash = '#/'; return; }
   viewStart();
 }
 
