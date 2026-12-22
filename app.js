@@ -2186,6 +2186,10 @@ function viewLeistungen(objektId, alsRechnung) {
         preis: Math.round(m * ep * 100) / 100, lohnanteil: 0, kalkulation: '', katalogId: '' });
     });
     if (!positionen.length) { alert('Bitte mindestens eine Leistung wählen.'); return; }
+    var summePos = 0;
+    positionen.forEach(function (p) { if (p.typ !== 'text') summePos += Number(p.preis) || 0; });
+    if (Math.abs(summePos) < 0.005 && !confirm((alsRechnung ? 'Die Rechnung' : 'Das Angebot') +
+        ' hat 0,00 € (nur Text oder Preis 0). Trotzdem anlegen?')) return;
     if (s.hatE1 && s.hatMon && !confirm('Achtung: einmalige und monatliche Posten gemischt – die Summe enthält beides. Trotzdem weiter?')) return;
     var kd = o.kundeId ? findeKunde(o.kundeId) : null;
     if (!kd && !o.kunde && !confirm('Kein Auftraggeber (Kunde) am Objekt eingetragen – es wird der Objektname verwendet. Trotzdem weiter?')) return;
@@ -3506,8 +3510,10 @@ function viewSerien() {
         k0++;
       }
     });
+    var offenRest = faellig.filter(function (s) { return serieFaellig(s, heute); }).length;
     if (!speichern()) { location.reload(); return; }
-    alert(erzeugt.length + ' Rechnung(en) erzeugt: ' + erzeugt.map(function (r) { return r.nummer; }).join(', '));
+    alert(erzeugt.length + ' Rechnung(en) erzeugt: ' + erzeugt.map(function (r) { return r.nummer; }).join(', ') +
+      (offenRest ? ('\n\nNoch offen: ' + offenRest + ' Serie(n). Pro Serie werden je Lauf hoechstens 24 Rechnungen erzeugt – bitte noch einmal antippen.') : ''));
     route();
   };
 }
