@@ -1526,7 +1526,7 @@ function warnungSicherung() {
 function viewStart() {
   leisteSetzen('angebote');
   kopfSetzen('Angebote', S.firma.name);
-  var h = warnungLadefehler() + warnungSicherung() + warnungWennNichtEingerichtet();
+  var h = warnungSicherung() + warnungWennNichtEingerichtet();
   if (S.angebote.length || S.rechnungen.length || S.aufgaben.length) h += uebersichtHtml();
   h += '<a class="knopf gruen" href="#/neu">＋ Neues Angebot</a>';
   if (!S.angebote.length) {
@@ -1542,13 +1542,6 @@ function viewStart() {
     }).join('');
   }
   document.getElementById('app').innerHTML = h;
-  var nb = document.getElementById('ladefehler_neu');
-  if (nb) nb.onclick = function () {
-    if (!confirm('Beschaedigte Daten verwerfen und leer neu anfangen? Die Kopie bleibt in localStorage.')) return;
-    LADEFEHLER = null;
-    if (!speichern()) return;
-    location.reload();
-  };
 }
 
 // ---------------------------------------------------------- Rechnungen
@@ -3448,7 +3441,7 @@ function serieRechnungBauen(s) {
   var r = {
     id: uid(), nummer: neueNummer('rechnung'), datum: isoHeute(),
     leistungsdatum: ziel, faelligAm: plusTage(isoHeute(), zielTage),
-    angebotId: '', serieId: s.id, objektId: s.objektId || '',
+    angebotId: '', serieId: s.id, objektId: s.objektId || '', art: 'normal',
     kunde: k ? { name: k.name, strasse: k.strasse, plz: k.plz, ort: k.ort, typ: k.typ, ustid: k.ustid || '', leitweg: k.leitweg || '' }
              : { name: (o && o.kunde) || (o && o.name) || '', strasse: (o && o.strasse) || '', plz: (o && o.plz) || '', ort: (o && o.ort) || '', typ: 'gewerblich', ustid: '', leitweg: '' },
     positionen: JSON.parse(JSON.stringify(s.positionen)),
@@ -4090,7 +4083,7 @@ function steuerCsv(von, bis) {
       csvFeld(r.art === 'abschlag' ? 'Abschlag' : r.art === 'schluss' ? 'Schlussrechnung' : 'Rechnung'),
       csvFeld(klein ? '§ 19' : d13 ? '§ 13b' : '19 %'),
       csvZahl(sgn * su.nachRabatt), csvZahl(sgn * su.mwst), csvZahl(sgn * su.brutto),
-      csvFeld(r.storniert ? ('storniert ' + datumDE(r.storniert)) : '')
+      csvFeld(r.storniert ? ('storniert ' + datumDE(r.storniert)) : rechnungStatus(r).text)
     ].join(';'));
   });
   return '\ufeff' + z.join('\r\n') + '\r\n';
@@ -4833,6 +4826,24 @@ function viewAgb() {
 
 // ---------------------------------------------------------- Router
 function route() {
+  routeSeite();
+  var box = document.getElementById('app');
+  if ((LADEFEHLER || LADEWARNUNG) && box && !box.querySelector('.ladefehler-warn')) {
+    var d = document.createElement('div');
+    d.className = 'ladefehler-warn';
+    d.innerHTML = warnungLadefehler();
+    box.insertBefore(d, box.firstChild);
+    var nb = document.getElementById('ladefehler_neu');
+    if (nb) nb.onclick = ladefehlerNeu;
+  }
+}
+function ladefehlerNeu() {
+  if (!confirm('Beschaedigte Daten verwerfen und leer neu anfangen? Die Kopie bleibt in localStorage.')) return;
+  LADEFEHLER = null;
+  if (!speichern()) return;
+  location.reload();
+}
+function routeSeite() {
   var h = (location.hash || '#/').replace(/^#/, '');
   var t = h.split('/').filter(Boolean);
   if (!t.length) return viewStart();
