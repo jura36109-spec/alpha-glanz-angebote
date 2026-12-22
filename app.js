@@ -4495,7 +4495,7 @@ function findeVertrag(id) {
   for (var i = 0; i < S.vertraege.length; i++) if (S.vertraege[i].id === id) return S.vertraege[i];
   return null;
 }
-function vertragEnde(v) { return v.beginn ? plusMonate(v.beginn, v.laufzeitMonate) : ''; }
+function vertragEnde(v) { return v.beginn ? plusTage(plusMonate(v.beginn, v.laufzeitMonate), -1) : ''; }
 
 function viewVertraege() {
   leisteSetzen('rechnungen');
@@ -4591,7 +4591,8 @@ function viewVertragForm(id) {
     try { pdfKnopf(pdfVertrag(v), 'Vertrag-' + (v.titel || 'Wartung').replace(/[^A-Za-z0-9]+/g, '-') + '.pdf'); }
     catch (e) { alert('PDF fehlgeschlagen: ' + (e && e.message || e)); }
   };
-  document.getElementById('v_kuend').onclick = function () {
+  var kuendBtn = document.getElementById('v_kuend');
+  if (kuendBtn) kuendBtn.onclick = function () {
     var d = prompt('Kündigung zum / am (TT.MM.JJJJ):', datumDE(isoHeute()));
     if (d == null) return;
     var tt = String(d).trim().split('.');
