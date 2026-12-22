@@ -1,5 +1,5 @@
 /* sw.js — Service Worker: App-Shell liegt im Cache, laeuft auch ohne Netz. */
-var CACHE = 'ag-angebote-v42';
+var CACHE = 'ag-angebote-v43';
 var DATEIEN = ['./', './index.html', './app.js', './pdf.js', './qrcode.js', './manifest.webmanifest'];
 var BILDER = ['./icons/icon-192.png', './icons/icon-512.png', './zweige/reinigung.json', './zweige/maler.json', './zweige/garten.json'];
 
